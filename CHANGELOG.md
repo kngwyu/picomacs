@@ -19,6 +19,10 @@ Initial version.
   Monokai, Solarized, zenburn, …); `picomacs --themes` lists them. Unknown
   names fall back to `base16-ocean.dark`. The terminal background is not
   painted, so pick a theme that matches your light/dark background.
+- Meta keys: `ESC` + key acts as `M-` (`meta_esc`, on by default), and
+  Super/Command can act as Meta with `meta_super`, which turns on the kitty
+  keyboard protocol so terminals report it. `picomacs --keys` shows how the
+  terminal reports each key, including combined `ESC`+key.
 - JSON keybinding configuration at `$XDG_CONFIG_HOME/picomacs/config.json`
   (defaults merged with the user file), including multi-key sequences such as
   `C-x C-s`.
@@ -26,7 +30,19 @@ Initial version.
   arrow/Home/End/PageUp/PageDown keys.
 - Editing: `C-d`, `DEL`/`C-h`, `C-k`, `C-o`, `C-w`, `M-w`, `C-y`, mark with
   `C-Space` and `C-x C-x`, single-step undo via `C-_` or `C-x u`.
-- Incremental forward/backward search with `C-s`/`C-r`; `C-g` cancels.
+- `C-s`/`C-r` are incremental search: they move point match by match, with no
+  list.
+- Both search kinds highlight every match in the buffer: the one under the
+  cursor brightly, the rest dimmer (Emacs `isearch` / `lazy-highlight`). The
+  line-search rows highlight all matches on the listed lines.
+- Line search (`M-s l` or `M-s o`, command `search-lines`) lists every matching
+  line in a popup above the status bar while the cursor previews the selection.
+  `C-n`/`C-p` (or `C-s`/`C-r`) cycle with wrap-around, `RET` accepts, `C-g`
+  cancels. Matching is substring with smart case; rows keep their syntax
+  colours and the match is highlighted.
+- The message line now sits under a dim `─` rule and is drawn in the
+  terminal's inverted colours, which reads much better than the fixed dark
+  grey background it had.
 - File handling: open one file from the command line, `C-x C-s` saves,
   `C-x C-c` quits. Saving into a directory that does not exist yet asks
   `Create <dir>? (y or n)` instead of failing.

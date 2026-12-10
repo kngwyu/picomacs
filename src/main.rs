@@ -9,10 +9,18 @@ mod ui;
 
 use anyhow::{bail, Result};
 use command::Command;
-use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use editor::Editor;
 use keymap::{Key, Resolution};
+use std::io::Write;
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// How long to wait for the key after `ESC` before treating it as Escape.
+const ESC_META_TIMEOUT: Duration = Duration::from_millis(60);
 
 const USAGE: &str = "\
 picomacs - tiny TUI editor for editing prompts
@@ -22,6 +30,7 @@ Usage:
 
 Options:
       --config    print the effective configuration as JSON and exit
+      --keys      show how the terminal reports each key press, then exit
       --themes    list the highlighting themes and exit
   -h, --help      show this help and exit
   -V, --version   show the version and exit";
@@ -32,6 +41,7 @@ enum Action {
     Edit(Option<PathBuf>),
     PrintConfig,
     ListThemes,
+    InspectKeys,
     Help,
     Version,
 }
@@ -42,6 +52,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Action> {
         match arg.as_str() {
             "--config" => return Ok(Action::PrintConfig),
             "--themes" => return Ok(Action::ListThemes),
+            "--keys" => return Ok(Action::InspectKeys),
             "-h" | "--help" => return Ok(Action::Help),
             "-V" | "--version" => return Ok(Action::Version),
             other if other.starts_with('-') && other != "-" => {
@@ -74,6 +85,7 @@ fn main() -> Result<()> {
             print!("{}", config::Config::load().to_json());
             return Ok(());
         }
+        Action::InspectKeys => return inspect_keys(),
         Action::ListThemes => {
             for name in syntax::theme_names() {
                 println!("{}", name);
@@ -99,11 +111,118 @@ fn main() -> Result<()> {
     run(&mut editor)
 }
 
+/// `--keys`: print how the terminal reports each key press. Useful for
+/// finding out what a Meta key (e.g. the right Command key) actually sends
+/// after the terminal or OS has remapped it.
+fn inspect_keys() -> Result<()> {
+    let config = config::Config::load();
+    crossterm::terminal::enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    let _ = write!(
+        stdout,
+        "picomacs --keys: press keys to see how this terminal reports them.\r\n\
+         Ctrl+C quits. meta_esc = {}, meta_super = {}\r\n\r\n",
+        config.meta_esc, config.meta_super
+    );
+    let _ = stdout.flush();
+
+    loop {
+        let Ok(Event::Key(event)) = event::read() else {
+            continue;
+        };
+        if !matches!(event.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            continue;
+        }
+        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+            break;
+        }
+        let raw = keymap::describe_event(&event);
+        let key = keymap::from_event(&event, config.meta_super);
+        // Show the ESC-prefix reading too, when it applies.
+        if key == Some(Key::Esc) && config.meta_esc && event::poll(ESC_META_TIMEOUT)? {
+            if let Ok(Event::Key(next)) = event::read() {
+                let next_key = keymap::from_event(&next, config.meta_super);
+                let _ = write!(
+                    stdout,
+                    "{raw} + {:<16} -> {}\r\n",
+                    keymap::describe_event(&next),
+                    keymap::combine_esc(next_key).notation()
+                );
+                let _ = stdout.flush();
+                continue;
+            }
+        }
+        let notation = key
+            .map(|key| key.notation())
+            .unwrap_or_else(|| "(ignored)".to_string());
+        let _ = write!(stdout, "{raw:<28} -> {notation}\r\n");
+        let _ = stdout.flush();
+    }
+
+    crossterm::terminal::disable_raw_mode()?;
+    Ok(())
+}
+
 fn run(editor: &mut Editor) -> Result<()> {
     let mut terminal = ratatui::init();
+    // Ask the terminal to report modifiers such as Super (Command) and to
+    // disambiguate Escape. Terminals without the kitty keyboard protocol
+    // ignore this, hence the opt-in config flag.
+    let meta_super = editor.config.meta_super;
+    if meta_super {
+        push_keyboard_protocol();
+    }
     let result = event_loop(&mut terminal, editor);
+    if meta_super {
+        pop_keyboard_protocol();
+    }
     ratatui::restore();
     result
+}
+
+fn push_keyboard_protocol() {
+    let mut stdout = std::io::stdout();
+    let _ = crossterm::execute!(
+        stdout,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+    let _ = stdout.flush();
+}
+
+fn pop_keyboard_protocol() {
+    let mut stdout = std::io::stdout();
+    let _ = crossterm::execute!(stdout, PopKeyboardEnhancementFlags);
+    let _ = stdout.flush();
+}
+
+/// Block until a key press arrives, in picomacs' own [`Key`] terms.
+fn read_key(meta_super: bool) -> Result<Option<Key>> {
+    loop {
+        let Event::Key(event) = event::read()? else {
+            continue;
+        };
+        if matches!(event.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return Ok(keymap::from_event(&event, meta_super));
+        }
+    }
+}
+
+/// `ESC x` means `M-x` when `meta_esc` is set: wait a moment for the second
+/// key, since terminals without the kitty protocol spell Meta that way.
+fn read_key_with_meta(editor: &Editor) -> Result<Option<Key>> {
+    let meta_super = editor.config.meta_super;
+    let Some(key) = read_key(meta_super)? else {
+        return Ok(None);
+    };
+    if key != Key::Esc || !editor.config.meta_esc {
+        return Ok(Some(key));
+    }
+    let followed = if event::poll(ESC_META_TIMEOUT)? {
+        read_key(meta_super)?
+    } else {
+        None
+    };
+    Ok(Some(keymap::combine_esc(followed)))
 }
 
 fn event_loop(terminal: &mut ratatui::DefaultTerminal, editor: &mut Editor) -> Result<()> {
@@ -112,10 +231,8 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, editor: &mut Editor) -> R
         if editor.should_quit {
             break;
         }
-        if let Event::Key(key) = event::read()? {
-            if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                handle_key(editor, key);
-            }
+        if let Some(key) = read_key_with_meta(editor)? {
+            handle_key(editor, key);
         }
     }
     Ok(())
@@ -123,11 +240,8 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, editor: &mut Editor) -> R
 
 /// Feed one key press through the keymap and execute the resulting command.
 /// Unbound printable keys self-insert, which keeps the editor modeless.
-fn handle_key(editor: &mut Editor, event: KeyEvent) {
+fn handle_key(editor: &mut Editor, key: Key) {
     editor.message = None;
-    let Some(key) = keymap::from_event(&event) else {
-        return;
-    };
     // C-g always cancels, even mid-sequence or while searching.
     if key == Key::Ctrl('g') {
         editor.cancel();
@@ -159,8 +273,13 @@ fn handle_key(editor: &mut Editor, event: KeyEvent) {
             Key::Char(c) => editor.search_input(c),
             Key::Backspace => editor.search_backspace(),
             Key::Enter | Key::Esc => editor.search_accept(),
+            // `C-s`/`C-r` repeat the search (occurrence by occurrence while
+            // i-searching, line by line in a line search); `C-n`/`C-p` walk
+            // the candidate list of a line search.
             Key::Ctrl('s') => editor.search_repeat(true),
             Key::Ctrl('r') => editor.search_repeat(false),
+            Key::Ctrl('n') | Key::Down => editor.search_next(),
+            Key::Ctrl('p') | Key::Up => editor.search_previous(),
             _ => {}
         }
         return;
@@ -201,10 +320,11 @@ mod tests {
     use crate::buffer::Buffer;
     use crate::config::Config;
     use crate::cursor::Cursor;
-    use crossterm::event::{KeyCode, KeyModifiers};
+    use crossterm::event::KeyEvent;
 
     fn press(editor: &mut Editor, code: KeyCode, modifiers: KeyModifiers) {
-        handle_key(editor, KeyEvent::new(code, modifiers));
+        let key = keymap::from_event(&KeyEvent::new(code, modifiers), false).expect("mappable key");
+        handle_key(editor, key);
     }
 
     fn args(items: &[&str]) -> Vec<String> {

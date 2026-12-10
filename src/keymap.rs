@@ -124,9 +124,21 @@ pub fn parse_sequence(notation: &str) -> Option<Vec<Key>> {
 }
 
 /// Convert a crossterm key event into a [`Key`].
-pub fn from_event(event: &KeyEvent) -> Option<Key> {
+///
+/// `meta_super` makes the Super and Meta modifiers (Command and Meta on macOS,
+/// reported by terminals that implement the kitty keyboard protocol) behave
+/// like Alt, so `M-x` bindings work with the Command key.
+pub fn from_event(event: &KeyEvent, meta_super: bool) -> Option<Key> {
     let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = event.modifiers.contains(KeyModifiers::ALT);
+    let super_ = event.modifiers.contains(KeyModifiers::SUPER);
+    // Command/Hyper presses are not text: ignore them unless Super is a
+    // configured Meta key, or `Cmd+s` would insert an `s` into the buffer.
+    if !meta_super && (super_ || event.modifiers.contains(KeyModifiers::HYPER)) {
+        return None;
+    }
+    let alt = event.modifiers.contains(KeyModifiers::ALT)
+        || event.modifiers.contains(KeyModifiers::META)
+        || (meta_super && super_);
     let ch = match event.code {
         KeyCode::Char(c) => {
             if ctrl && c == '@' {
@@ -162,6 +174,44 @@ pub fn from_event(event: &KeyEvent) -> Option<Key> {
         (false, true) => Key::Alt(ch),
         (false, false) => Key::Char(ch),
     })
+}
+
+/// `ESC` followed by a key is how terminals spell Meta, so `ESC x` is `M-x`.
+/// Anything else after `ESC` leaves it as a plain Escape.
+pub fn combine_esc(next: Option<Key>) -> Key {
+    match next {
+        Some(Key::Char(c)) => Key::Alt(c),
+        Some(Key::Ctrl(c)) => Key::CtrlAlt(c),
+        _ => Key::Esc,
+    }
+}
+
+/// Human-readable form of a raw key event, including modifiers picomacs does
+/// not model itself. Used by `picomacs --keys` to show what a terminal sends
+/// for keys such as the right Command key.
+pub fn describe_event(event: &KeyEvent) -> String {
+    let mut parts = Vec::new();
+    for (flag, name) in [
+        (KeyModifiers::CONTROL, "Ctrl"),
+        (KeyModifiers::ALT, "Alt"),
+        (KeyModifiers::SUPER, "Super"),
+        (KeyModifiers::META, "Meta"),
+        (KeyModifiers::HYPER, "Hyper"),
+        (KeyModifiers::SHIFT, "Shift"),
+    ] {
+        if event.modifiers.contains(flag) {
+            parts.push(name);
+        }
+    }
+    let code = match event.code {
+        KeyCode::Char(c) => c.to_string(),
+        other => format!("{other:?}"),
+    };
+    if parts.is_empty() {
+        code
+    } else {
+        format!("{}+{code}", parts.join("+"))
+    }
 }
 
 pub enum Resolution {
@@ -249,21 +299,61 @@ mod tests {
 
     #[test]
     fn converts_key_events() {
+        let plain = false;
         let event = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event), Some(Key::Ctrl('x')));
+        assert_eq!(from_event(&event, plain), Some(Key::Ctrl('x')));
         let event = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT);
-        assert_eq!(from_event(&event), Some(Key::Alt('f')));
+        assert_eq!(from_event(&event, plain), Some(Key::Alt('f')));
         let event = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event), Some(Key::Ctrl(' ')));
+        assert_eq!(from_event(&event, plain), Some(Key::Ctrl(' ')));
         let event = KeyEvent::new(KeyCode::Char('@'), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event), Some(Key::Ctrl(' ')));
+        assert_eq!(from_event(&event, plain), Some(Key::Ctrl(' ')));
         // 0x1f (C-_ / C-/) is decoded by crossterm as Ctrl+7.
         let event = KeyEvent::new(KeyCode::Char('7'), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event), Some(Key::Ctrl('_')));
+        assert_eq!(from_event(&event, plain), Some(Key::Ctrl('_')));
         let event = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
-        assert_eq!(from_event(&event), Some(Key::Char('a')));
+        assert_eq!(from_event(&event, plain), Some(Key::Char('a')));
         let event = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
-        assert_eq!(from_event(&event), Some(Key::Backspace));
+        assert_eq!(from_event(&event, plain), Some(Key::Backspace));
+    }
+
+    #[test]
+    fn super_and_meta_can_act_as_meta() {
+        // Command+s, reported by terminals using the kitty keyboard protocol.
+        let cmd_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER);
+        assert_eq!(from_event(&cmd_s, false), None);
+        assert_eq!(from_event(&cmd_s, true), Some(Key::Alt('s')));
+
+        let cmd_ctrl_s = KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::SUPER | KeyModifiers::CONTROL,
+        );
+        assert_eq!(from_event(&cmd_ctrl_s, true), Some(Key::CtrlAlt('s')));
+
+        // Meta is always an alias for Alt.
+        let meta_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::META);
+        assert_eq!(from_event(&meta_s, false), Some(Key::Alt('s')));
+    }
+
+    #[test]
+    fn escape_prefix_spells_meta() {
+        assert_eq!(combine_esc(Some(Key::Char('x'))), Key::Alt('x'));
+        assert_eq!(combine_esc(Some(Key::Ctrl('x'))), Key::CtrlAlt('x'));
+        assert_eq!(combine_esc(Some(Key::Enter)), Key::Esc);
+        assert_eq!(combine_esc(None), Key::Esc);
+    }
+
+    #[test]
+    fn describes_raw_events() {
+        let event = KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::SUPER | KeyModifiers::CONTROL,
+        );
+        assert_eq!(describe_event(&event), "Ctrl+Super+s");
+        let event = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(describe_event(&event), "Esc");
+        let event = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT);
+        assert_eq!(describe_event(&event), "Alt+m");
     }
 
     #[test]

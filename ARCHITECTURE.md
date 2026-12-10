@@ -44,19 +44,35 @@ Buffer (ropey)                actual text mutation, version += 1
       │
       ▼
 ui::draw                      highlights (if version changed), lays out
-                              wrapped rows, draws cursor + status bar
+                              wrapped rows, candidate popup, rule line,
+                              cursor + status bar
 ```
 
 Rendering happens once per loop iteration, i.e. after each input event; there
 is no timer.
+
+The bottom of the screen is a one-row `─` rule followed by the message line.
+The message line is drawn with `Modifier::REVERSED` and the terminal's own
+colours, so it stays legible whatever palette the user's terminal has (a fixed
+background colour did not). The rule and the message line are outside the text
+area, so `Editor::height` — and therefore paging — accounts for them.
 
 ## Modes
 
 The editor is modeless: every printable key that is not bound inserts itself.
 Two transient modes exist:
 
-- **Search** (`C-s` / `C-r`): printable keys extend the search string. `RET`
-  accepts, `C-g` cancels and restores the original point.
+- **Search**: two shapes share one mode, selected by `SearchKind`.
+  - *Incremental* (`C-s` / `C-r`) is Emacs i-search: typing moves point to the
+    first match at or after the origin, and `C-s`/`C-r` step through every
+    occurrence. No list is shown.
+  - *Lines* (`M-s l`, `M-s o`, command `search-lines`) is consult-line: every
+    matching line is listed in a popup above the status bar while the cursor
+    previews the selection; `C-n`/`C-p` (or `DOWN`/`UP`, or `C-s`/`C-r`) walk
+    the list, wrapping around.
+
+  In both, printable keys extend the query, `RET` accepts and stays at the
+  match, `C-g` cancels and restores the original point.
 - **Confirm**: a yes/no question shown in the status bar. `y` accepts, `n`,
   `ESC`, or `C-g` declines. All other keys are ignored so they cannot leak
   into the buffer. It is currently used only when saving would need to create
@@ -70,6 +86,29 @@ Two transient modes exist:
 
 `C-g` is hard-wired to cancel so it also aborts a pending prefix such as
 `C-x` or an open question. Other bindings come from the keymap.
+
+## Meta keys
+
+Terminals have no portable Meta modifier, so three spellings are accepted as
+`M-` and all reach the same bindings:
+
+- `Alt` (``-prefixed keys, or the kitty protocol's `Alt` bit) — always on.
+- `Meta`, reported by the kitty keyboard protocol — always on.
+- A lone `ESC` followed by a key (`meta_esc`, default on). `main` reads the
+  `ESC`, polls for [`ESC_META_TIMEOUT`] (60 ms) and folds `ESC x` into `M-x`;
+  without a following key it stays `ESC`, which is what search accepts with.
+- `Super` (Command on macOS) when `meta_super` is set. That flag also pushes
+  `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` on startup and pops it
+  on exit, because crossterm only reports `SUPER`/`META` once the terminal has
+  been asked for the kitty keyboard protocol; terminals without support ignore
+  the request.
+
+With `meta_super` off, events carrying `Super` or `Hyper` are dropped instead
+of being treated as text, so `Cmd+s` can never insert an `s`.
+
+`picomacs --keys` prints every press as `raw modifiers → picomacs notation`,
+including the `ESC` + key combination, which is how a user finds out what a
+remapped key (for example the right Command key) actually sends.
 
 ## Cursor and wrapping
 
@@ -125,8 +164,35 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
   recent entry. No appending of consecutive kills.
 - **Region** uses `mark` (`C-Space`) and point. `C-w` kills, `M-w` copies;
   `C-x C-x` swaps point and mark.
-- **Search** is plain text over logical lines, no regex and no wrapping past
-  the buffer ends. It is incremental from the search origin while typing.
+- **Search** is plain substring matching over logical lines — no regex — with
+  Emacs' smart case: an all-lowercase query ignores case, any uppercase
+  character makes it case-sensitive.
+
+  Every keystroke recomputes `Search::matches`, *all* non-overlapping
+  occurrences in the buffer, which drives the highlighting. `Editor::find`
+  walks them for i-search; a line search instead works on
+  `Editor::line_candidates()` — the index of the first match on each line — so
+  the list shows one row per line while the cursor still lands on a real
+  match. It starts at the first candidate at or after the origin (wrapping to
+  the top when the query only matches earlier), and `C-n`/`C-p` move the
+  selection. A failing i-search leaves point where it was, like Emacs.
+
+  While searching, `ui::search_marks` paints every match in the text area and
+  in the candidate rows: the one under the cursor gets a bright yellow
+  background (ANSI 11, bold), the others a duller one (ANSI 3) — Emacs'
+  `isearch` versus `lazy-highlight` distinction, using palette indices so it
+  follows the terminal theme. `Editor::current_match` is `None` when point is
+  not on a match, which happens as soon as a typed prefix stops matching.
+
+  The line search's status bar shows `[i/n]`, or `[no match]` when nothing
+  matches — search feedback lives there rather than in `Editor::message`, which
+  the popup's rows would otherwise compete with.
+
+  The candidate list is computed on every keystroke; prompt-sized buffers make
+  that free. Rows show the line number, the highlighter's colours, the match in
+  yellow bold, and the selection on a highlighted background; long lines are
+  windowed around the match with `…` marking each clipped side, and the list
+  scrolls to keep the selection visible (at most 10 rows).
 - Files are loaded as UTF-8 with CRLF normalized to LF and saved as LF. A
   non-existent path opens an empty buffer bound to that path.
 - `C-x C-s` saves. An unnamed buffer (started without a file argument) asks

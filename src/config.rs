@@ -14,6 +14,11 @@ pub struct Config {
     pub tab_width: usize,
     /// Syntax highlighting theme name, as listed by `picomacs --themes`.
     pub theme: String,
+    /// Treat a lone `ESC` followed by a key as the Meta modifier.
+    pub meta_esc: bool,
+    /// Treat the Super (Command on macOS) modifier as Meta and ask the
+    /// terminal for the kitty keyboard protocol so it reports it at all.
+    pub meta_super: bool,
 }
 
 impl Default for Config {
@@ -23,6 +28,8 @@ impl Default for Config {
             wrap: true,
             tab_width: 4,
             theme: crate::syntax::DEFAULT_THEME.to_string(),
+            meta_esc: true,
+            meta_super: false,
         }
     }
 }
@@ -77,6 +84,8 @@ impl Config {
         fields.insert("wrap".to_string(), serde_json::json!(self.wrap));
         fields.insert("tab_width".to_string(), serde_json::json!(self.tab_width));
         fields.insert("theme".to_string(), serde_json::json!(self.theme));
+        fields.insert("meta_esc".to_string(), serde_json::json!(self.meta_esc));
+        fields.insert("meta_super".to_string(), serde_json::json!(self.meta_super));
         fields.insert(
             "keybindings".to_string(),
             serde_json::to_value(keybindings).unwrap_or_default(),
@@ -106,6 +115,12 @@ impl Config {
         }
         if let Some(theme) = raw.get("theme").and_then(|v| v.as_str()) {
             self.theme = theme.to_string();
+        }
+        if let Some(flag) = raw.get("meta_esc").and_then(|v| v.as_bool()) {
+            self.meta_esc = flag;
+        }
+        if let Some(flag) = raw.get("meta_super").and_then(|v| v.as_bool()) {
+            self.meta_super = flag;
         }
     }
 }
@@ -150,6 +165,8 @@ pub fn default_keybindings() -> HashMap<String, String> {
         // Search
         ("C-s", "search-forward"),
         ("C-r", "search-backward"),
+        ("M-s l", "search-lines"),
+        ("M-s o", "search-lines"),
         // File and session
         ("C-x C-s", "save-buffer"),
         ("C-x C-c", "quit"),
@@ -192,6 +209,10 @@ mod tests {
         assert_eq!(
             bindings.get("C-Space").map(String::as_str),
             Some("set-mark")
+        );
+        assert_eq!(
+            bindings.get("M-s l").map(String::as_str),
+            Some("search-lines")
         );
     }
 
@@ -260,6 +281,19 @@ mod tests {
     }
 
     #[test]
+    fn meta_options_can_be_configured() {
+        let mut config = Config::default();
+        assert!(config.meta_esc);
+        assert!(!config.meta_super);
+        config.merge(serde_json::json!({ "meta_esc": false, "meta_super": true }));
+        assert!(!config.meta_esc);
+        assert!(config.meta_super);
+        let raw: serde_json::Value = serde_json::from_str(&config.to_json()).unwrap();
+        assert_eq!(raw["meta_esc"], serde_json::json!(false));
+        assert_eq!(raw["meta_super"], serde_json::json!(true));
+    }
+
+    #[test]
     fn merge_can_remove_a_binding() {
         let mut config = Config::default();
         config.merge(serde_json::json!({ "keybindings": { "C-f": "" } }));
@@ -274,6 +308,8 @@ mod tests {
         assert_eq!(raw["wrap"], serde_json::json!(defaults.wrap));
         assert_eq!(raw["tab_width"], serde_json::json!(defaults.tab_width));
         assert_eq!(raw["theme"], serde_json::json!(defaults.theme));
+        assert_eq!(raw["meta_esc"], serde_json::json!(defaults.meta_esc));
+        assert_eq!(raw["meta_super"], serde_json::json!(defaults.meta_super));
         assert_eq!(
             raw["keybindings"],
             serde_json::to_value(&defaults.keybindings).unwrap()

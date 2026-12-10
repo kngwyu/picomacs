@@ -17,6 +17,28 @@ pub struct Search {
     pub forward: bool,
     /// Where the search started; `C-g` returns here.
     pub origin: Cursor,
+    pub kind: SearchKind,
+    /// Every occurrence of the query in the buffer, in buffer order. Used both
+    /// for highlighting and for the line list.
+    pub matches: Vec<Hit>,
+    /// Index into `matches` of the one the cursor sits on.
+    pub selected: usize,
+}
+
+/// How matches are presented while a search is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchKind {
+    /// Emacs `C-s`: moves point from match to match, no list.
+    Incremental,
+    /// consult-line: lists matching lines, `RET` jumps to the selection.
+    Lines,
+}
+
+/// A matching line: `col` is the first match on that line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub line: usize,
+    pub col: usize,
 }
 
 /// A yes/no question, currently only "create the missing directories?".
@@ -465,48 +487,175 @@ impl Editor {
         matches!(self.mode, Mode::Search(_))
     }
 
+    /// The active search, for the candidate popup.
+    pub fn search(&self) -> Option<&Search> {
+        match &self.mode {
+            Mode::Search(search) => Some(search),
+            _ => None,
+        }
+    }
+
+    /// Every occurrence under the current query, for highlighting.
+    pub fn search_matches(&self) -> &[Hit] {
+        self.search().map(|s| s.matches.as_slice()).unwrap_or(&[])
+    }
+
+    /// Length in chars of the query, i.e. of each match.
+    pub fn search_match_len(&self) -> usize {
+        self.search().map(|s| s.query.chars().count()).unwrap_or(0)
+    }
+
+    /// Index of the match the cursor is on, if it is on one.
+    pub fn current_match(&self) -> Option<usize> {
+        let search = self.search()?;
+        let hit = *search.matches.get(search.selected)?;
+        let at_cursor = (hit.line, hit.col) == (self.cursor.line, self.cursor.col);
+        at_cursor.then_some(search.selected)
+    }
+
+    /// Indices into `matches` of the first match on each line: the candidates
+    /// a line search walks and lists.
+    pub fn line_candidates(&self) -> Vec<usize> {
+        let matches = self.search_matches();
+        matches
+            .iter()
+            .enumerate()
+            .filter(|(index, hit)| *index == 0 || matches[index - 1].line != hit.line)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Start an incremental search (`C-s` / `C-r`), or continue the active one.
     pub fn start_search(&mut self, forward: bool) {
+        self.begin_search(forward, SearchKind::Incremental);
+    }
+
+    /// Start a consult-line style search (`M-s l`), which lists matching lines.
+    pub fn start_line_search(&mut self, forward: bool) {
+        self.begin_search(forward, SearchKind::Lines);
+    }
+
+    fn begin_search(&mut self, forward: bool, kind: SearchKind) {
         if self.is_searching() {
             self.search_repeat(forward);
             return;
         }
+        let origin = self.cursor;
         self.mode = Mode::Search(Search {
             query: String::new(),
             forward,
-            origin: self.cursor,
+            origin,
+            kind,
+            matches: Vec::new(),
+            selected: 0,
         });
         self.message = None;
     }
 
+    pub fn is_line_search(&self) -> bool {
+        matches!(
+            &self.mode,
+            Mode::Search(Search {
+                kind: SearchKind::Lines,
+                ..
+            })
+        )
+    }
+
     pub fn search_input(&mut self, c: char) {
-        let (origin, forward, query) = match &mut self.mode {
-            Mode::Search(search) => {
-                search.query.push(c);
-                (search.origin, search.forward, search.query.clone())
-            }
-            Mode::Normal | Mode::Confirm(_) | Mode::AskFilename(_) => return,
-        };
-        self.apply_search(origin, &query, forward);
+        if let Mode::Search(search) = &mut self.mode {
+            search.query.push(c);
+        } else {
+            return;
+        }
+        self.update_search();
     }
 
     pub fn search_backspace(&mut self) {
-        let (origin, forward, query) = match &mut self.mode {
-            Mode::Search(search) => {
-                search.query.pop();
-                (search.origin, search.forward, search.query.clone())
-            }
-            Mode::Normal | Mode::Confirm(_) | Mode::AskFilename(_) => return,
-        };
-        self.apply_search(origin, &query, forward);
+        if let Mode::Search(search) = &mut self.mode {
+            search.query.pop();
+        } else {
+            return;
+        }
+        self.update_search();
     }
 
+    /// `C-s` / `C-r` while searching: move to the next/previous match.
     pub fn search_repeat(&mut self, forward: bool) {
-        let query = match &mut self.mode {
-            Mode::Search(search) => {
-                search.forward = forward;
-                search.query.clone()
+        match &self.mode {
+            Mode::Search(search) if search.kind == SearchKind::Lines => {
+                self.search_step(if forward { 1 } else { -1 });
             }
-            Mode::Normal | Mode::Confirm(_) | Mode::AskFilename(_) => return,
+            Mode::Search(_) => self.step_isearch(forward),
+            _ => {}
+        }
+    }
+
+    /// Walk the line list (`C-n` / `C-p`); only meaningful for a line search.
+    pub fn search_next(&mut self) {
+        if self.is_line_search() {
+            self.search_step(1);
+        }
+    }
+
+    pub fn search_previous(&mut self) {
+        if self.is_line_search() {
+            self.search_step(-1);
+        }
+    }
+
+    /// Re-run whichever search is active after the query changed.
+    fn update_search(&mut self) {
+        match &self.mode {
+            Mode::Search(search) if search.kind == SearchKind::Lines => self.refresh_line_search(),
+            Mode::Search(_) => self.refresh_isearch(),
+            _ => {}
+        }
+    }
+
+    /// Incremental search: jump to the first match at or after the origin.
+    fn refresh_isearch(&mut self) {
+        let (origin, forward, query) = match &self.mode {
+            Mode::Search(search) => (search.origin, search.forward, search.query.clone()),
+            _ => return,
+        };
+        let matches = collect_matches(&self.buffer, &query);
+        if let Mode::Search(search) = &mut self.mode {
+            search.matches = matches;
+        }
+        if query.is_empty() {
+            self.cursor = origin;
+            if let Mode::Search(search) = &mut self.mode {
+                search.selected = 0;
+            }
+            return;
+        }
+        if let Some(pos) = self.find(origin, &query, forward) {
+            self.cursor = pos;
+            self.goal_col = None;
+        }
+        self.select_match_at_cursor();
+    }
+
+    /// Point `selected` at the match under the cursor, if any.
+    fn select_match_at_cursor(&mut self) {
+        let cursor = (self.cursor.line, self.cursor.col);
+        if let Mode::Search(search) = &mut self.mode {
+            if let Some(index) = search
+                .matches
+                .iter()
+                .position(|hit| (hit.line, hit.col) == cursor)
+            {
+                search.selected = index;
+            }
+        }
+    }
+
+    /// Incremental search repeat: look for the next match after point.
+    fn step_isearch(&mut self, forward: bool) {
+        let query = match &self.mode {
+            Mode::Search(search) => search.query.clone(),
+            _ => return,
         };
         if query.is_empty() {
             return;
@@ -517,13 +666,11 @@ impl Editor {
         } else {
             from.backward_char(&self.buffer);
         }
-        match self.find(from, &query, forward) {
-            Some(pos) => {
-                self.cursor = pos;
-                self.goal_col = None;
-            }
-            None => self.set_message("Search failed".to_string()),
+        if let Some(pos) = self.find(from, &query, forward) {
+            self.cursor = pos;
+            self.goal_col = None;
         }
+        self.select_match_at_cursor();
     }
 
     pub fn search_accept(&mut self) {
@@ -531,31 +678,80 @@ impl Editor {
         self.message = None;
     }
 
-    fn apply_search(&mut self, origin: Cursor, query: &str, forward: bool) {
-        if query.is_empty() {
-            self.cursor = origin;
-            return;
+    /// Recompute the matches for a line search and move the cursor to the
+    /// candidate nearest the search origin.
+    fn refresh_line_search(&mut self) {
+        let (origin, query) = match &self.mode {
+            Mode::Search(search) => (search.origin, search.query.clone()),
+            _ => return,
+        };
+        let matches = collect_matches(&self.buffer, &query);
+        if let Mode::Search(search) = &mut self.mode {
+            search.matches = matches;
         }
-        match self.find(origin, query, forward) {
-            Some(pos) => {
-                self.cursor = pos;
+        let candidates = self.line_candidates();
+        let position = nearest_candidate(&candidates, self.search_matches(), origin);
+        let hit = candidates
+            .get(position)
+            .map(|index| self.search_matches()[*index])
+            .or_else(|| self.search_matches().first().copied());
+
+        if let Mode::Search(search) = &mut self.mode {
+            search.selected = candidates.get(position).copied().unwrap_or(0);
+        }
+        match hit {
+            Some(hit) => {
+                self.cursor = Cursor::new(hit.line, hit.col);
                 self.goal_col = None;
-                self.message = None;
             }
-            None => {
-                self.cursor = origin;
-                self.set_message("Search failed".to_string());
-            }
+            None => self.cursor = origin,
         }
     }
 
-    /// Plain (non-regex) search over line text. `from` is inclusive.
+    /// Move `selected` by `step` candidates, wrapping around, and preview the
+    /// result in the buffer.
+    fn search_step(&mut self, step: isize) {
+        let candidates = self.line_candidates();
+        if candidates.is_empty() {
+            return;
+        }
+        let current = match &self.mode {
+            Mode::Search(search) => search.selected,
+            _ => return,
+        };
+        let position = candidates
+            .iter()
+            .position(|index| *index == current)
+            .unwrap_or(0);
+        let next = (position as isize + step).rem_euclid(candidates.len() as isize) as usize;
+        let selected = candidates[next];
+
+        if let Mode::Search(search) = &mut self.mode {
+            search.forward = step > 0;
+            search.selected = selected;
+        }
+        if let Some(hit) = self.search_matches().get(selected).copied() {
+            self.cursor = Cursor::new(hit.line, hit.col);
+            self.goal_col = None;
+        }
+    }
+
+    /// Plain (non-regex) search over line text: the first match at or after
+    /// (forward) or at or before (backward) `from`.
     fn find(&self, from: Cursor, query: &str, forward: bool) -> Option<Cursor> {
         let needle: Vec<char> = query.chars().collect();
         if needle.is_empty() {
             return None;
         }
         let len = needle.len();
+        // Same smart case rule as the line list.
+        let case_sensitive = query.chars().any(|c| c.is_uppercase());
+        let matches_at = |hay: &[char], start: usize| {
+            hay[start..start + len]
+                .iter()
+                .zip(&needle)
+                .all(|(a, b)| a == b || (!case_sensitive && a.eq_ignore_ascii_case(b)))
+        };
         let last = self.buffer.line_count().saturating_sub(1);
         if forward {
             for line in from.line..=last {
@@ -564,13 +760,13 @@ impl Editor {
                     continue;
                 }
                 let max_start = hay.len() - len;
-                let start = if line == from.line {
-                    from.col.min(max_start)
-                } else {
-                    0
-                };
+                let start = if line == from.line { from.col } else { 0 };
+                if start > max_start {
+                    // The rest of this line is too short; move on.
+                    continue;
+                }
                 for i in start..=max_start {
-                    if hay[i..i + len] == needle[..] {
+                    if matches_at(&hay, i) {
                         return Some(Cursor::new(line, i));
                     }
                 }
@@ -588,7 +784,7 @@ impl Editor {
                     max_start
                 };
                 for i in (0..=start).rev() {
-                    if hay[i..i + len] == needle[..] {
+                    if matches_at(&hay, i) {
                         return Some(Cursor::new(line, i));
                     }
                 }
@@ -630,6 +826,64 @@ fn region(buf: &Buffer, mark: Cursor, point: Cursor) -> (usize, usize, Cursor) {
     } else {
         (point_idx, mark_idx, point)
     }
+}
+
+/// Every occurrence of `query`, in buffer order.
+///
+/// Matching is plain substring search with Emacs-style smart case: an
+/// all-lowercase query ignores case, while any uppercase char makes the search
+/// case-sensitive.
+fn collect_matches(buffer: &Buffer, query: &str) -> Vec<Hit> {
+    let needle: Vec<char> = query.chars().collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let case_sensitive = query.chars().any(|c| c.is_uppercase());
+    let mut matches = Vec::new();
+    for line in 0..buffer.line_count() {
+        for col in find_in_line_all(&buffer.line_text(line), &needle, case_sensitive) {
+            matches.push(Hit { line, col });
+        }
+    }
+    matches
+}
+
+/// Columns of every (non-overlapping) match of `needle` in `line`.
+fn find_in_line_all(line: &str, needle: &[char], case_sensitive: bool) -> Vec<usize> {
+    let hay: Vec<char> = line.chars().collect();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return Vec::new();
+    }
+    let matches_at = |start: usize| {
+        hay[start..start + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(a, b)| a == b || (!case_sensitive && a.eq_ignore_ascii_case(b)))
+    };
+    let mut found = Vec::new();
+    let mut start = 0;
+    while start + needle.len() <= hay.len() {
+        if matches_at(start) {
+            found.push(start);
+            start += needle.len();
+        } else {
+            start += 1;
+        }
+    }
+    found
+}
+
+/// Position within `candidates` (indices into `matches`) of the one to start
+/// on: the first at or after `origin`, or the first candidate when the query
+/// only matches earlier in the buffer.
+fn nearest_candidate(candidates: &[usize], matches: &[Hit], origin: Cursor) -> usize {
+    candidates
+        .iter()
+        .position(|index| {
+            let hit = matches[*index];
+            (hit.line, hit.col) >= (origin.line, origin.col)
+        })
+        .unwrap_or(0)
 }
 
 /// Expand a leading `~` (or `~/...`) using `$HOME`; other paths pass through.
@@ -741,6 +995,204 @@ mod tests {
         ed.cancel();
         assert_eq!(ed.cursor, Cursor::new(1, 0));
         assert!(!ed.is_searching());
+    }
+
+    fn hits_of(ed: &Editor) -> Vec<(usize, usize)> {
+        ed.search()
+            .map(|search| {
+                search
+                    .matches
+                    .iter()
+                    .map(|hit| (hit.line, hit.col))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn selected(ed: &Editor) -> usize {
+        ed.search()
+            .map(|search| search.selected)
+            .unwrap_or(usize::MAX)
+    }
+
+    #[test]
+    fn isearch_steps_through_every_occurrence() {
+        let mut ed = editor("foo foo\nfoo");
+        ed.start_search(true);
+        for c in "foo".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(ed.cursor, Cursor::new(0, 0));
+        ed.search_repeat(true);
+        assert_eq!(ed.cursor, Cursor::new(0, 4));
+        ed.search_repeat(true);
+        assert_eq!(ed.cursor, Cursor::new(1, 0));
+        ed.search_repeat(false);
+        assert_eq!(ed.cursor, Cursor::new(0, 4));
+        // An i-search never opens the candidate list, but it does record
+        // every occurrence for highlighting.
+        assert_eq!(ed.search_matches().len(), 3);
+    }
+
+    #[test]
+    fn search_lists_one_hit_per_matching_line() {
+        let mut ed = editor("alpha beta\nbeta beta\ngamma\nbeta");
+        ed.start_line_search(true);
+        ed.search_input('b');
+        ed.search_input('e');
+        ed.search_input('t');
+        assert_eq!(hits_of(&ed), vec![(0, 6), (1, 0), (1, 5), (3, 0)]);
+        assert_eq!(ed.line_candidates(), vec![0, 1, 3]);
+        assert_eq!(selected(&ed), 0);
+        // The cursor previews the selected candidate.
+        assert_eq!(ed.cursor, Cursor::new(0, 6));
+    }
+
+    #[test]
+    fn search_uses_smart_case() {
+        let mut ed = editor("words\nWords");
+        ed.start_line_search(true);
+        for c in "wor".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(hits_of(&ed), vec![(0, 0), (1, 0)]);
+
+        ed.cancel();
+        ed.start_line_search(true);
+        for c in "Wor".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(hits_of(&ed), vec![(1, 0)]);
+
+        // i-search follows the same rule: the prefix `W` matches "Words",
+        // then adding `O` makes the query case-sensitive and it stops
+        // matching. Like Emacs, the failing extension leaves point alone.
+        ed.cancel();
+        ed.cursor = Cursor::new(0, 0);
+        ed.start_search(true);
+        ed.search_input('W');
+        assert_eq!(ed.cursor, Cursor::new(1, 0));
+        ed.search_input('O');
+        assert_eq!(ed.cursor, Cursor::new(1, 0));
+        ed.search_input('R');
+        assert_eq!(ed.cursor, Cursor::new(1, 0));
+    }
+
+    #[test]
+    fn search_starts_at_or_after_the_origin() {
+        let mut ed = editor("one two\ntwo three\ntwo");
+        ed.cursor = Cursor::new(1, 4);
+        ed.start_line_search(true);
+        for c in "two".chars() {
+            ed.search_input(c);
+        }
+        // Matches on line 1 before point are skipped in favour of line 2.
+        assert_eq!(ed.cursor, Cursor::new(2, 0));
+
+        ed.cancel();
+        assert_eq!(ed.cursor, Cursor::new(1, 4));
+
+        // Nothing after point: wrap to the first candidate.
+        ed.cursor = Cursor::new(2, 2);
+        ed.start_line_search(true);
+        for c in "two".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(ed.cursor, Cursor::new(0, 4));
+    }
+
+    #[test]
+    fn search_navigation_wraps_around() {
+        let mut ed = editor("a1\na2\na3");
+        ed.start_line_search(true);
+        ed.search_input('a');
+        assert_eq!((selected(&ed), ed.cursor), (0, Cursor::new(0, 0)));
+
+        ed.search_next();
+        assert_eq!((selected(&ed), ed.cursor), (1, Cursor::new(1, 0)));
+        ed.search_next();
+        assert_eq!((selected(&ed), ed.cursor), (2, Cursor::new(2, 0)));
+        ed.search_next();
+        assert_eq!((selected(&ed), ed.cursor), (0, Cursor::new(0, 0)));
+
+        ed.search_previous();
+        assert_eq!((selected(&ed), ed.cursor), (2, Cursor::new(2, 0)));
+        ed.search_accept();
+        assert_eq!(ed.cursor, Cursor::new(2, 0));
+        assert!(!ed.is_searching());
+    }
+
+    #[test]
+    fn search_without_matches_leaves_the_cursor_alone() {
+        let mut ed = editor("alpha");
+        ed.cursor = Cursor::new(0, 3);
+        ed.start_line_search(true);
+        for c in "zzz".chars() {
+            ed.search_input(c);
+        }
+        assert!(hits_of(&ed).is_empty());
+        assert_eq!(ed.cursor, Cursor::new(0, 3));
+    }
+
+    #[test]
+    fn line_search_and_isearch_are_separate_kinds() {
+        let mut ed = editor("a1\na2");
+        ed.start_search(true);
+        assert!(!ed.is_line_search());
+        ed.cancel();
+        ed.start_line_search(true);
+        assert!(ed.is_line_search());
+        // C-n only does something for a line search; C-s repeats either way.
+        ed.search_input('a');
+        ed.search_next();
+        assert_eq!(ed.cursor, Cursor::new(1, 0));
+        ed.cancel();
+        ed.start_search(true);
+        ed.search_input('a');
+        ed.search_next();
+        assert_eq!(ed.cursor, Cursor::new(0, 0));
+    }
+
+    #[test]
+    fn matches_record_every_occurrence_for_highlighting() {
+        let mut ed = editor("foo foo foo\nbar foo");
+        ed.start_search(true);
+        for c in "foo".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(hits_of(&ed), vec![(0, 0), (0, 4), (0, 8), (1, 4)]);
+        // i-search starts on the first one and marks it as current.
+        assert_eq!(ed.current_match(), Some(0));
+        ed.search_repeat(true);
+        assert_eq!(ed.current_match(), Some(1));
+        assert_eq!(ed.cursor, Cursor::new(0, 4));
+
+        // The line list only offers the first match of each line.
+        assert_eq!(ed.line_candidates(), vec![0, 3]);
+    }
+
+    #[test]
+    fn matches_do_not_overlap() {
+        let mut ed = editor("aaaa");
+        ed.start_search(true);
+        for c in "aa".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(hits_of(&ed), vec![(0, 0), (0, 2)]);
+    }
+
+    #[test]
+    fn leaving_search_clears_the_highlight_list() {
+        let mut ed = editor("foo foo");
+        ed.start_search(true);
+        for c in "foo".chars() {
+            ed.search_input(c);
+        }
+        assert_eq!(ed.search_matches().len(), 2);
+        ed.search_accept();
+        assert!(ed.search_matches().is_empty());
+        assert_eq!(ed.current_match(), None);
+        assert_eq!(ed.search_match_len(), 0);
     }
 
     #[test]

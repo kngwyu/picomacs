@@ -9,12 +9,19 @@
     "TAB, UP, DOWN, LEFT, RIGHT, HOME, END, PGUP, PGDN. A sequence of keys is",
     "written space-separated, e.g. \"C-x C-s\". Set a command to \"\" to",
     "remove a default binding.",
+    "C-s / C-r is incremental search; M-s l or M-s o lists matching lines.",
     "theme is any name printed by `picomacs --themes` (themes come from the",
-    "two-face crate, bat's set); the terminal background is left untouched."
+    "two-face crate, bat's set); the terminal background is left untouched.",
+    "meta_esc treats ESC followed by a key as Meta (how terminals spell it,",
+    "e.g. Ghostty's macos-option-as-alt). meta_super also treats Super/Command",
+    "as Meta and turns on the kitty keyboard protocol so terminals report it;",
+    "use `picomacs --keys` to see what your keys actually send."
   ],
   "wrap": true,
   "tab_width": 4,
   "theme": "base16-ocean.dark",
+  "meta_esc": true,
+  "meta_super": false,
   "keybindings": {
     "C-f": "forward-char",
     "C-b": "backward-char",
@@ -42,6 +49,8 @@
 
     "C-s": "search-forward",
     "C-r": "search-backward",
+    "M-s l": "search-lines",
+    "M-s o": "search-lines",
 
     "C-x C-s": "save-buffer",
     "C-x C-c": "quit",

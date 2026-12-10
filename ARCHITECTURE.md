@@ -1,0 +1,126 @@
+# Architecture
+
+picomacs is a small, modeless TUI editor for editing prompts. One buffer per
+process, one window, no plugins. This document describes the current
+structure and data flow.
+
+## Module map
+
+| File | Responsibility |
+|---|---|
+| `src/main.rs` | Entry point: parse the optional file argument, load config, run the terminal event loop, translate key events into commands. |
+| `src/editor.rs` | All mutable editor state (`Editor`): buffer, cursor, mark, scroll, viewport size, mode, kill ring, undo snapshot, search state. Editing and motion operations live here. |
+| `src/buffer.rs` | `Buffer`: `ropey::Rope` plus edit primitives (insert, delete, line/char lookup, load/save). Columns are counted in `char`s, not bytes. |
+| `src/cursor.rs` | Logical `Cursor { line, col }`, movement (char, word, line), and the logical ↔ visual mapping used for soft wrapping. |
+| `src/command.rs` | `Command` enum, name → command mapping for config files, and `execute()` dispatch into `Editor`. |
+| `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`), config path resolution, JSON merge over built-in defaults. |
+| `src/keymap.rs` | Key notation parser (`C-x`, `M-f`, `C-Space`, `DEL`, sequences), crossterm event → `Key`, and pending-sequence resolution. |
+| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend), extension → syntax, per-line styled spans with a version-keyed cache. |
+| `src/ui.rs` | ratatui rendering: soft-wrapped text area, cursor placement, status bar. |
+| `config/default.json` | Documented copy of the built-in default keybindings. |
+
+## Data flow
+
+```
+terminal key event
+      │
+      ▼
+keymap::from_event            KeyEvent → Key (Ctrl/Alt/named keys)
+      │
+      ▼
+main::handle_key              C-g cancel check, search-mode routing
+      │
+      ▼
+keymap::resolve(pending)      Prefix → wait; Matched(name) → command;
+      │                       None → self-insert printable chars
+      ▼
+Command::from_name + execute
+      │
+      ▼
+Editor methods                motion / edit / search / save
+      │
+      ▼
+Buffer (ropey)                actual text mutation, version += 1
+      │
+      ▼
+ui::draw                      highlights (if version changed), lays out
+                              wrapped rows, draws cursor + status bar
+```
+
+Rendering happens once per loop iteration, i.e. after each input event; there
+is no timer.
+
+## Modes
+
+The editor is modeless: every printable key that is not bound inserts itself.
+The only extra mode is a transient incremental search (`C-s` / `C-r`), during
+which printable keys extend the search string. `RET` accepts, `C-g` cancels
+and restores the original point.
+
+`C-g` is hard-wired to cancel so it also aborts a pending prefix such as
+`C-x`. Other bindings come from the keymap.
+
+## Cursor and wrapping
+
+- `Cursor { line, col }` uses char offsets, so multi-byte UTF-8 is handled
+  correctly. `col` may equal `line_len`, meaning "at end of line".
+- With wrapping enabled, a logical line is split into rows of `width`
+  columns. `wrapped_rows(len, width) = len / width + 1`; the extra row lets
+  the cursor sit after the last character of a line whose length is an exact
+  multiple of the width.
+- `Cursor::visual()` maps a logical cursor to an absolute visual row and
+  column; `Cursor::from_visual()` is its inverse. `C-n`/`C-p` go through this
+  mapping, so they traverse soft-wrapped rows and skip correctly across short
+  lines. A goal column is remembered during repeated vertical movement.
+- `Editor::wrap_width()` returns the terminal width when `wrap` is true and
+  `0` otherwise. Width `0` means one visual row per logical line; long lines
+  are then horizontally scrolled to keep the cursor visible.
+- Tabs are rendered as one cell (they are normally inserted as spaces per
+  `tab_width`), which keeps layout and cursor math consistent.
+
+## Highlighting
+
+`syntect` uses the `default-fancy` feature set (pure-Rust `fancy-regex`, no C
+oniguruma). The language is chosen from the file extension; unknown
+extensions and unnamed buffers use plain text. Because syntect parsing is
+stateful across lines, the highlighter re-runs over the whole buffer whenever
+`Buffer::version()` changes and caches the styled spans per line. Prompt-sized
+files make this cheap, and it avoids stale-state bugs. If highlighting fails
+for a line, the UI falls back to unstyled text.
+
+## Editing semantics
+
+- **Undo** is single-step: before every mutation the previous text and cursor
+  are stored, replacing any earlier snapshot. `C-_` / `C-x u` restores it
+  once.
+- **Kill ring** is a `Vec<String>`; `C-k`, `C-w` push, `C-y` yanks the most
+  recent entry. No appending of consecutive kills.
+- **Region** uses `mark` (`C-Space`) and point. `C-w` kills, `M-w` copies;
+  `C-x C-x` swaps point and mark.
+- **Search** is plain text over logical lines, no regex and no wrapping past
+  the buffer ends. It is incremental from the search origin while typing.
+- Files are loaded as UTF-8 with CRLF normalized to LF and saved as LF. A
+  non-existent path opens an empty buffer bound to that path.
+- `C-x C-s` saves; there is no "save as" prompt. `C-x C-c` quits immediately,
+  without asking about unsaved changes.
+
+## Configuration
+
+Defaults are embedded in `src/config.rs` and mirrored in
+`config/default.json`. On startup picomacs reads
+`$XDG_CONFIG_HOME/picomacs/config.json` or, if unset,
+`~/.config/picomacs/config.json`. If the file exists, its `keybindings` are
+merged over the defaults, and `wrap` / `tab_width` override their defaults.
+Unknown JSON keys are ignored; a malformed file is reported on stderr and the
+defaults are used.
+
+A binding's key side is the notation described in `keymap.rs`; its value must
+be one of the command names listed in `Command::from_name`, or `""` to remove
+a default binding. The longest
+matching sequence wins, but any sequence that is a prefix of a longer binding
+waits for more input (Emacs-style `C-x` prefixes).
+
+## Non-goals
+
+No mouse, tabs/panes, multiple buffers, LSP, plugins, syntax theme selection,
+regex search, or multi-level undo. The editor targets short prompt files.

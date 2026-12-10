@@ -1,0 +1,58 @@
+{
+  "_comment": [
+    "picomacs configuration. Copy this file to",
+    "$XDG_CONFIG_HOME/picomacs/config.json (usually ~/.config/picomacs/config.json).",
+    "Entries under keybindings override the built-in defaults; omit any key you",
+    "want to keep. Key notation: C-x = Ctrl+x, M-x = Alt+x, C-Space, DEL, RET,",
+    "TAB, UP, DOWN, LEFT, RIGHT, HOME, END, PGUP, PGDN. A sequence of keys is",
+    "written space-separated, e.g. \"C-x C-s\". Set a command to \"\" to",
+    "remove a default binding."
+  ],
+  "wrap": true,
+  "tab_width": 4,
+  "keybindings": {
+    "C-f": "forward-char",
+    "C-b": "backward-char",
+    "C-n": "next-line",
+    "C-p": "previous-line",
+    "C-a": "beginning-of-line",
+    "C-e": "end-of-line",
+    "M-f": "forward-word",
+    "M-b": "backward-word",
+    "C-v": "page-down",
+    "M-v": "page-up",
+
+    "C-d": "delete-forward",
+    "DEL": "delete-backward",
+    "C-h": "delete-backward",
+    "C-k": "kill-line",
+    "C-o": "open-line",
+    "C-w": "kill-region",
+    "M-w": "copy-region",
+    "C-y": "yank",
+    "C-Space": "set-mark",
+    "C-x C-x": "exchange-point-and-mark",
+    "C-_": "undo",
+    "C-x u": "undo",
+
+    "C-s": "search-forward",
+    "C-r": "search-backward",
+
+    "C-x C-s": "save-buffer",
+    "C-x C-c": "quit",
+    "C-g": "cancel",
+
+    "RET": "newline",
+    "TAB": "insert-tab",
+
+    "UP": "previous-line",
+    "DOWN": "next-line",
+    "LEFT": "backward-char",
+    "RIGHT": "forward-char",
+    "HOME": "beginning-of-line",
+    "END": "end-of-line",
+    "PGUP": "page-up",
+    "PGDN": "page-down",
+    "BACKSPACE": "delete-backward"
+  }
+}

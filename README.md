@@ -1,0 +1,28 @@
+# picomacs
+
+Tiny, simple, TUI text editor made for editing prompts.
+
+## Why another code editor?
+
+Because I wanted one for editing prompts in [pi](https://pi.dev/).
+
+I'm an Emacs user, but I don't want to launch Emacs everytime because it has many lisp files to load. I also don't want to use Emacs daemon mode because it does not simply fit my workflow. So, I want something as lightweight as [nano](https://www.nano-editor.org/) editor, but follows Emacs key binds.
+
+## Usage
+
+```
+picomacs <filename>
+```
+
+## Change Key Binds
+
+Run
+```
+picomacs default-keybindings > ~/.config/picomacs/config.json
+```
+
+and edit it.
+
+## License
+
+Apache 2.0

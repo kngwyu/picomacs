@@ -2,8 +2,9 @@ use crate::buffer::Buffer;
 use ratatui::style::{Color, Style};
 use std::path::Path;
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{Style as SynStyle, Theme, ThemeSet};
+use syntect::highlighting::{Style as SynStyle, Theme};
 use syntect::parsing::SyntaxSet;
+use two_face::theme::{extra as extra_themes, LazyThemeSet};
 
 /// Per-line syntax highlighting.
 ///
@@ -13,25 +14,26 @@ use syntect::parsing::SyntaxSet;
 pub struct Highlighter {
     syntax_set: SyntaxSet,
     theme: Theme,
-    extension: Option<String>,
+    /// Lookup candidates (extension then file name, both lowercased) used to
+    /// pick a syntax definition.
+    tokens: Vec<String>,
     cached_version: Option<u64>,
     lines: Vec<Vec<(Style, String)>>,
 }
 
 impl Highlighter {
-    pub fn new(path: Option<&Path>) -> Self {
-        let syntax_set = SyntaxSet::load_defaults_newlines();
-        let theme_set = ThemeSet::load_defaults();
-        let theme = theme_set
-            .themes
-            .get("base16-ocean.dark")
-            .cloned()
-            .or_else(|| theme_set.themes.values().next().cloned())
-            .expect("syntect ships default themes");
+    /// `theme` is a name from [`theme_names`]; an unknown name falls back to
+    /// [`DEFAULT_THEME`].
+    pub fn new(path: Option<&Path>, theme: &str) -> Self {
+        // `two-face` bundles bat's syntax set, which is syntect's default set
+        // plus the common definitions it lacks (TOML, TypeScript, Dockerfile,
+        // Nix, ...). The `syntect-fancy` feature keeps the pure-Rust regex
+        // engine; the handful of oniguruma-only grammars are left out.
+        let syntax_set = two_face::syntax::extra_newlines();
         let mut highlighter = Self {
             syntax_set,
-            theme,
-            extension: None,
+            theme: resolve_theme(theme),
+            tokens: Vec::new(),
             cached_version: None,
             lines: Vec::new(),
         };
@@ -42,10 +44,7 @@ impl Highlighter {
     /// Point the highlighter at a new file, e.g. after `save` asked for a
     /// name. Forces a refresh so the new extension is picked up.
     pub fn set_path(&mut self, path: Option<&Path>) {
-        self.extension = path
-            .and_then(|p| p.extension())
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase());
+        self.tokens = lookup_tokens(path);
         self.cached_version = None;
     }
 
@@ -55,9 +54,9 @@ impl Highlighter {
             return;
         }
         let syntax = self
-            .extension
-            .as_deref()
-            .and_then(|ext| self.syntax_set.find_syntax_by_extension(ext))
+            .tokens
+            .iter()
+            .find_map(|token| self.syntax_set.find_syntax_by_extension(token))
             .unwrap_or_else(|| self.syntax_set.find_syntax_plain_text());
         let mut highlighter = HighlightLines::new(syntax, &self.theme);
         self.lines.clear();
@@ -84,6 +83,69 @@ impl Highlighter {
     }
 }
 
+/// Theme used when the configured theme is missing or unknown.
+pub const DEFAULT_THEME: &str = "base16-ocean.dark";
+
+/// All embedded theme names, sorted; these are the values the `theme` config
+/// option accepts.
+pub fn theme_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = themes().theme_names().collect();
+    names.sort_unstable();
+    names
+}
+
+/// Whether `name` selects a theme (case-insensitively).
+pub fn theme_exists(name: &str) -> bool {
+    themes().get(name).is_some()
+        || themes()
+            .theme_names()
+            .any(|candidate| candidate.eq_ignore_ascii_case(name))
+}
+
+fn resolve_theme(name: &str) -> Theme {
+    let themes = themes();
+    let exact = themes.get(name);
+    let found = exact.or_else(|| {
+        let lowered = name.to_lowercase();
+        themes
+            .theme_names()
+            .find(|candidate| candidate.to_lowercase() == lowered)
+            .and_then(|candidate| themes.get(candidate))
+    });
+    found
+        .or_else(|| themes.get(DEFAULT_THEME))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Theme set from `two-face`: `themes.bin` is embedded, and each theme is
+/// deserialized the first time it is asked for.
+fn themes() -> &'static LazyThemeSet {
+    static THEMES: std::sync::OnceLock<LazyThemeSet> = std::sync::OnceLock::new();
+    THEMES.get_or_init(|| LazyThemeSet::from(extra_themes()))
+}
+
+/// Keywords to try when picking a syntax: the extension first, then the whole
+/// file name, which is how definition files such as `Dockerfile` or `Makefile`
+/// are matched. Both are lowercased because syntect's table is mixed-case.
+fn lookup_tokens(path: Option<&Path>) -> Vec<String> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let mut tokens = Vec::new();
+    for candidate in [path.extension(), path.file_name()] {
+        if let Some(text) = candidate.and_then(|value| value.to_str()) {
+            let lower = text.to_ascii_lowercase();
+            tokens.push(lower.clone());
+            if lower != text {
+                tokens.push(text.to_string());
+            }
+        }
+    }
+    tokens.dedup();
+    tokens
+}
+
 fn to_style(style: SynStyle) -> Style {
     Style::default().fg(Color::Rgb(
         style.foreground.r,
@@ -99,7 +161,7 @@ mod tests {
     #[test]
     fn highlights_and_caches() {
         let buffer = Buffer::from_text("fn main() {\n    let x = 1;\n}\n");
-        let mut highlighter = Highlighter::new(Some(Path::new("sample.rs")));
+        let mut highlighter = Highlighter::new(Some(Path::new("sample.rs")), DEFAULT_THEME);
         highlighter.refresh(&buffer);
         assert_eq!(highlighter.lines.len(), buffer.line_count());
         assert!(!highlighter.line(0).is_empty());
@@ -108,10 +170,103 @@ mod tests {
         assert_eq!(highlighter.lines.len(), buffer.line_count());
     }
 
+    fn colors(name: &str, text: &str) -> Vec<Style> {
+        let buffer = Buffer::from_text(text);
+        let mut highlighter = Highlighter::new(Some(Path::new(name)), DEFAULT_THEME);
+        highlighter.refresh(&buffer);
+        let mut found: Vec<Style> = highlighter
+            .lines
+            .iter()
+            .flatten()
+            .map(|(style, _)| *style)
+            .collect();
+        found.dedup();
+        found
+    }
+
+    fn highlights(name: &str, text: &str) -> bool {
+        colors(name, text).len() > 1
+    }
+
+    #[test]
+    fn common_formats_are_highlighted() {
+        // One line per format; each must produce more than the base colour.
+        let cases = [
+            ("a.toml", "key = \"value\"\nnumber = 42\n"),
+            ("Cargo.toml", "[package]\nname = \"x\"\n"),
+            ("a.rs", "fn main() {}\n"),
+            ("a.py", "def f():\n    return 1\n"),
+            ("a.json", "{\"a\": 1}\n"),
+            ("a.yaml", "key: value\n"),
+            ("a.md", "# Title\n\nSome *text*.\n"),
+            ("a.sh", "echo \"hi\"\n"),
+            ("a.ts", "const x: number = 1;\n"),
+            ("a.tsx", "const x = <div/>;\n"),
+            ("a.js", "const x = 1;\n"),
+            ("a.html", "<p>hi</p>\n"),
+            ("a.css", "a { color: red; }\n"),
+            ("a.go", "func main() {}\n"),
+            ("a.c", "int main(void) { return 0; }\n"),
+            ("a.sql", "SELECT * FROM t;\n"),
+            ("Dockerfile", "FROM rust:1\nRUN cargo build\n"),
+            ("Makefile", "all:\n\tcargo build\n"),
+        ];
+        for (name, text) in cases {
+            assert!(highlights(name, text), "{name} was not highlighted");
+        }
+    }
+
+    #[test]
+    fn unknown_extension_falls_back_to_plain_text() {
+        assert!(!highlights("a.unknown-ext", "hello\n"));
+    }
+
+    fn palette(theme: &str) -> Vec<(u8, u8, u8)> {
+        let buffer = Buffer::from_text("fn main() { let x = \"s\"; } \n");
+        let mut highlighter = Highlighter::new(Some(Path::new("a.rs")), theme);
+        highlighter.refresh(&buffer);
+        let mut colors: Vec<(u8, u8, u8)> = highlighter
+            .lines
+            .iter()
+            .flatten()
+            .map(|(style, _)| match style.fg {
+                Some(Color::Rgb(r, g, b)) => (r, g, b),
+                _ => (0, 0, 0),
+            })
+            .collect();
+        colors.sort_unstable();
+        colors.dedup();
+        colors
+    }
+
+    #[test]
+    fn themes_are_selectable_and_change_colours() {
+        let names = theme_names();
+        assert!(names.len() > 20, "{:?}", names.len());
+        assert!(names.contains(&DEFAULT_THEME));
+        assert!(theme_exists(DEFAULT_THEME));
+        assert!(theme_exists("nord"), "lookup ignores case");
+        assert!(!theme_exists("no-such-theme"));
+
+        let ocean = palette("base16-ocean.dark");
+        let light = palette("OneHalfLight");
+        assert_ne!(ocean, light);
+        // The light theme is readable on a white background.
+        assert!(light.iter().all(|(r, g, b)| {
+            let lum = 0.2126 * *r as f32 + 0.7152 * *g as f32 + 0.0722 * *b as f32;
+            lum < 160.0
+        }));
+    }
+
+    #[test]
+    fn unknown_theme_falls_back_to_the_default() {
+        assert_eq!(palette("no-such-theme"), palette(DEFAULT_THEME));
+    }
+
     #[test]
     fn plain_text_fallback() {
         let buffer = Buffer::from_text("just words\n");
-        let mut highlighter = Highlighter::new(None);
+        let mut highlighter = Highlighter::new(None, DEFAULT_THEME);
         highlighter.refresh(&buffer);
         let text: String = highlighter
             .line(0)

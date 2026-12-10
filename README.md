@@ -29,6 +29,8 @@ picomacs --config > ~/.config/picomacs/config.json
 
 and edit it.
 
+You can check available themes in [two-face](https://docs.rs/two-face/latest/two_face/#themes) library.
+
 ## License
 
 Apache 2.0

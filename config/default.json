@@ -8,10 +8,13 @@
     "want to keep. Key notation: C-x = Ctrl+x, M-x = Alt+x, C-Space, DEL, RET,",
     "TAB, UP, DOWN, LEFT, RIGHT, HOME, END, PGUP, PGDN. A sequence of keys is",
     "written space-separated, e.g. \"C-x C-s\". Set a command to \"\" to",
-    "remove a default binding."
+    "remove a default binding.",
+    "theme is any name printed by `picomacs --themes` (themes come from the",
+    "two-face crate, bat's set); the terminal background is left untouched."
   ],
   "wrap": true,
   "tab_width": 4,
+  "theme": "base16-ocean.dark",
   "keybindings": {
     "C-f": "forward-char",
     "C-b": "backward-char",

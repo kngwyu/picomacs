@@ -22,6 +22,7 @@ Usage:
 
 Options:
       --config    print the effective configuration as JSON and exit
+      --themes    list the highlighting themes and exit
   -h, --help      show this help and exit
   -V, --version   show the version and exit";
 
@@ -30,6 +31,7 @@ Options:
 enum Action {
     Edit(Option<PathBuf>),
     PrintConfig,
+    ListThemes,
     Help,
     Version,
 }
@@ -39,6 +41,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Action> {
     for arg in args {
         match arg.as_str() {
             "--config" => return Ok(Action::PrintConfig),
+            "--themes" => return Ok(Action::ListThemes),
             "-h" | "--help" => return Ok(Action::Help),
             "-V" | "--version" => return Ok(Action::Version),
             other if other.starts_with('-') && other != "-" => {
@@ -69,6 +72,12 @@ fn main() -> Result<()> {
         Action::PrintConfig => {
             // Written before the terminal is set up so this works in a pipe.
             print!("{}", config::Config::load().to_json());
+            return Ok(());
+        }
+        Action::ListThemes => {
+            for name in syntax::theme_names() {
+                println!("{}", name);
+            }
             return Ok(());
         }
         Action::Help => {
@@ -213,6 +222,7 @@ mod tests {
             parse_args(args(&["--config"])).unwrap(),
             Action::PrintConfig
         );
+        assert_eq!(parse_args(args(&["--themes"])).unwrap(), Action::ListThemes);
         assert_eq!(parse_args(args(&["-h"])).unwrap(), Action::Help);
         assert_eq!(parse_args(args(&["--version"])).unwrap(), Action::Version);
         assert!(parse_args(args(&["--nope"])).is_err());

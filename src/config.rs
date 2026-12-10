@@ -12,6 +12,8 @@ pub struct Config {
     pub keybindings: HashMap<String, String>,
     pub wrap: bool,
     pub tab_width: usize,
+    /// Syntax highlighting theme name, as listed by `picomacs --themes`.
+    pub theme: String,
 }
 
 impl Default for Config {
@@ -20,6 +22,7 @@ impl Default for Config {
             keybindings: default_keybindings(),
             wrap: true,
             tab_width: 4,
+            theme: crate::syntax::DEFAULT_THEME.to_string(),
         }
     }
 }
@@ -73,6 +76,7 @@ impl Config {
         };
         fields.insert("wrap".to_string(), serde_json::json!(self.wrap));
         fields.insert("tab_width".to_string(), serde_json::json!(self.tab_width));
+        fields.insert("theme".to_string(), serde_json::json!(self.theme));
         fields.insert(
             "keybindings".to_string(),
             serde_json::to_value(keybindings).unwrap_or_default(),
@@ -99,6 +103,9 @@ impl Config {
         }
         if let Some(tab_width) = raw.get("tab_width").and_then(|v| v.as_u64()) {
             self.tab_width = tab_width as usize;
+        }
+        if let Some(theme) = raw.get("theme").and_then(|v| v.as_str()) {
+            self.theme = theme.to_string();
         }
     }
 }
@@ -198,6 +205,7 @@ mod tests {
         let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(raw["wrap"], serde_json::json!(true));
         assert_eq!(raw["tab_width"], serde_json::json!(4));
+        assert_eq!(raw["theme"], serde_json::json!("base16-ocean.dark"));
         assert_eq!(
             raw["keybindings"],
             serde_json::to_value(&config.keybindings).unwrap()
@@ -208,6 +216,7 @@ mod tests {
         assert_eq!(reloaded.keybindings, config.keybindings);
         assert_eq!(reloaded.wrap, config.wrap);
         assert_eq!(reloaded.tab_width, config.tab_width);
+        assert_eq!(reloaded.theme, config.theme);
     }
 
     #[test]
@@ -241,6 +250,16 @@ mod tests {
     }
 
     #[test]
+    fn theme_can_be_configured() {
+        let mut config = Config::default();
+        assert_eq!(config.theme, "base16-ocean.dark");
+        config.merge(serde_json::json!({ "theme": "Nord" }));
+        assert_eq!(config.theme, "Nord");
+        let raw: serde_json::Value = serde_json::from_str(&config.to_json()).unwrap();
+        assert_eq!(raw["theme"], serde_json::json!("Nord"));
+    }
+
+    #[test]
     fn merge_can_remove_a_binding() {
         let mut config = Config::default();
         config.merge(serde_json::json!({ "keybindings": { "C-f": "" } }));
@@ -254,6 +273,7 @@ mod tests {
         let defaults = Config::default();
         assert_eq!(raw["wrap"], serde_json::json!(defaults.wrap));
         assert_eq!(raw["tab_width"], serde_json::json!(defaults.tab_width));
+        assert_eq!(raw["theme"], serde_json::json!(defaults.theme));
         assert_eq!(
             raw["keybindings"],
             serde_json::to_value(&defaults.keybindings).unwrap()

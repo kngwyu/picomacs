@@ -15,7 +15,7 @@ structure and data flow.
 | `src/command.rs` | `Command` enum, name → command mapping for config files, and `execute()` dispatch into `Editor`. |
 | `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`), config path resolution, JSON merge over built-in defaults. |
 | `src/keymap.rs` | Key notation parser (`C-x`, `M-f`, `C-Space`, `DEL`, sequences), crossterm event → `Key`, and pending-sequence resolution. |
-| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend), extension → syntax, per-line styled spans with a version-keyed cache. |
+| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend, two-face syntax and theme sets), file → syntax, theme lookup, per-line styled spans with a version-keyed cache. |
 | `src/ui.rs` | ratatui rendering: soft-wrapped text area, cursor placement, status bar. |
 | `config/default.json` | Documented copy of the built-in default keybindings. |
 
@@ -91,13 +91,30 @@ Two transient modes exist:
 
 ## Highlighting
 
-`syntect` uses the `default-fancy` feature set (pure-Rust `fancy-regex`, no C
-oniguruma). The language is chosen from the file extension; unknown
-extensions and unnamed buffers use plain text. Because syntect parsing is
-stateful across lines, the highlighter re-runs over the whole buffer whenever
-`Buffer::version()` changes and caches the styled spans per line. Prompt-sized
-files make this cheap, and it avoids stale-state bugs. If highlighting fails
-for a line, the UI falls back to unstyled text.
+Syntax definitions come from `two-face` (`syntax::extra_newlines()`), which is
+bat's syntax set: `syntect`'s defaults plus the definitions it lacks, such as
+TOML, TypeScript/TSX, Dockerfile, Nix, or CMake — 221 definitions in total.
+The `syntect-fancy` feature keeps the pure-Rust `fancy-regex` engine (no C
+oniguruma); the few oniguruma-only grammars are simply absent.
+
+Colours come from `two_face`'s theme set (32 themes: base16 variants, Catppuccin,
+Dracula, GitHub, gruvbox, Nord, OneHalf, Monokai, Solarized, zenburn, …),
+selected with the `theme` config key; `picomacs --themes` lists the names.
+Lookup ignores case, and an unknown name falls back to
+`base16-ocean.dark` with a status-bar warning at startup. Only the foreground
+colours are applied — the background stays whatever the terminal provides — so
+a theme should roughly match the terminal's light/dark background.
+
+The syntax is chosen by trying lookup tokens in order: the file extension,
+then the whole file name, each lowercased and in its original case. The file
+name matters for definitions that are named after their file (`Dockerfile`,
+`Makefile`, `.gitignore`). Unknown names and unnamed buffers fall back to plain
+text.
+
+Because syntect parsing is stateful across lines, the highlighter re-runs over
+the whole buffer whenever `Buffer::version()` changes and caches the styled
+spans per line. Prompt-sized files make this cheap, and it avoids stale-state
+bugs. If highlighting fails for a line, the UI falls back to unstyled text.
 
 ## Editing semantics
 
@@ -128,7 +145,8 @@ Defaults are embedded in `src/config.rs` and mirrored in
 `config/default.json`. On startup picomacs reads
 `$XDG_CONFIG_HOME/picomacs/config.json` or, if unset,
 `~/.config/picomacs/config.json`. If the file exists, its `keybindings` are
-merged over the defaults, and `wrap` / `tab_width` override their defaults.
+merged over the defaults, and `wrap` / `tab_width` / `theme` override their
+defaults.
 Unknown JSON keys are ignored; a malformed file is reported on stderr and the
 defaults are used. An empty (or whitespace-only) file counts as absent and is
 ignored silently, because `picomacs --config > <that file>` truncates it before

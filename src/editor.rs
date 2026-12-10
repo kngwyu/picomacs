@@ -65,7 +65,9 @@ pub struct Editor {
 impl Editor {
     pub fn new(buffer: Buffer, config: Config) -> Self {
         let keymap = Keymap::from_config(&config.keybindings);
-        let highlighter = Highlighter::new(buffer.path.as_deref());
+        let highlighter = Highlighter::new(buffer.path.as_deref(), &config.theme);
+        let unknown_theme = (!crate::syntax::theme_exists(&config.theme))
+            .then(|| format!("Unknown theme `{}`", config.theme));
         Self {
             buffer,
             cursor: Cursor::default(),
@@ -78,7 +80,7 @@ impl Editor {
             pending: Vec::new(),
             mode: Mode::Normal,
             kill_ring: Vec::new(),
-            message: None,
+            message: unknown_theme,
             should_quit: false,
             highlighter,
             undo: None,
@@ -655,6 +657,19 @@ mod tests {
 
     fn editor(text: &str) -> Editor {
         Editor::new(Buffer::from_text(text), Config::default())
+    }
+
+    #[test]
+    fn unknown_theme_is_reported_on_startup() {
+        let config = Config {
+            theme: "no-such-theme".to_string(),
+            ..Config::default()
+        };
+        let ed = Editor::new(Buffer::from_text("x"), config);
+        assert_eq!(ed.message.as_deref(), Some("Unknown theme `no-such-theme`"));
+
+        let ed = Editor::new(Buffer::from_text("x"), Config::default());
+        assert_eq!(ed.message, None);
     }
 
     #[test]

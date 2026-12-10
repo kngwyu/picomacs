@@ -9,7 +9,16 @@ Initial version.
 - Soft line wrapping (toggle with `wrap` in the config), with cursor movement
   across wrapped rows.
 - Syntax highlighting via syntect with the pure-Rust `fancy-regex` backend;
-  language detection from the file extension, plain-text fallback.
+  syntax definitions come from `two-face` (bat's set, 221 languages), so
+  formats missing from syntect's defaults such as TOML, TypeScript/TSX,
+  Dockerfile, Nix, CMake, and Zig all highlight. Language detection uses the
+  file extension, then the file name (`Dockerfile`, `Makefile`), with a
+  plain-text fallback.
+- `theme` config key selects the highlighting theme from `two_face`'s set of
+  32 (base16 variants, Catppuccin, Dracula, GitHub, gruvbox, Nord, OneHalf,
+  Monokai, Solarized, zenburn, …); `picomacs --themes` lists them. Unknown
+  names fall back to `base16-ocean.dark`. The terminal background is not
+  painted, so pick a theme that matches your light/dark background.
 - JSON keybinding configuration at `$XDG_CONFIG_HOME/picomacs/config.json`
   (defaults merged with the user file), including multi-key sequences such as
   `C-x C-s`.

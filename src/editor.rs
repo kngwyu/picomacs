@@ -260,6 +260,9 @@ impl Editor {
         }
         let text = self.buffer.text_range(start, end);
         self.push_kill(text);
+        // Emacs deactivates the mark after a copy, so the region stops being
+        // highlighted though the mark is still there.
+        self.mark = None;
         self.set_message("Copied region".to_string());
     }
 
@@ -804,6 +807,8 @@ impl Editor {
     // ----- Cancelling -----
 
     /// `C-g`: cancel a pending key sequence, an active search, or a question.
+    /// On its own (no pending sequence, no mode) it also deactivates the mark,
+    /// like Emacs' `keyboard-quit`.
     pub fn cancel(&mut self) {
         let had_pending = !self.pending.is_empty();
         self.pending.clear();
@@ -818,6 +823,9 @@ impl Editor {
             }
             Mode::Normal => {
                 if !had_pending {
+                    // Emacs' `keyboard-quit` also deactivates the mark, so the
+                    // region is no longer highlighted.
+                    self.mark = None;
                     self.set_message("Quit".to_string());
                 }
             }
@@ -979,10 +987,35 @@ mod tests {
         ed.cursor = Cursor::new(0, 11);
         ed.copy_region();
         assert_eq!(ed.buffer.text(), "hello world");
+        assert_eq!(ed.mark, None);
+        ed.mark = Some(Cursor::new(0, 6));
         ed.kill_region();
         assert_eq!(ed.buffer.text(), "hello ");
         assert_eq!(ed.cursor, Cursor::new(0, 6));
         assert_eq!(ed.kill_ring.last().map(String::as_str), Some("world"));
+    }
+
+    #[test]
+    fn cancel_deactivates_mark() {
+        let mut ed = editor("hello world");
+        ed.cursor = Cursor::new(0, 6);
+        ed.set_mark();
+        ed.cursor = Cursor::new(0, 11);
+        assert_eq!(ed.region_range(), Some((6, 11)));
+        ed.cancel();
+        assert_eq!(ed.mark, None);
+        assert_eq!(ed.region_range(), None);
+        assert_eq!(ed.cursor, Cursor::new(0, 11));
+    }
+
+    #[test]
+    fn cancel_with_pending_keeps_mark() {
+        let mut ed = editor("hello world");
+        ed.cursor = Cursor::new(0, 6);
+        ed.set_mark();
+        ed.pending.push(Key::Ctrl('x'));
+        ed.cancel();
+        assert_eq!(ed.mark, Some(Cursor::new(0, 6)));
     }
 
     #[test]

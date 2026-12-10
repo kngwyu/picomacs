@@ -6,7 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-/// Draw the text area, cursor, and status bar.
+/// Draw the text area, cursor, and the modeline plus message line at the
+/// bottom.
 pub fn draw(frame: &mut Frame, ed: &mut Editor) {
     ed.refresh_highlight();
 
@@ -19,7 +20,7 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
     // The search candidate list takes rows from the text area rather than
     // covering it, so the cursor stays visible above the popup.
     let popup_height = search_popup_height(ed).min(area.height.saturating_sub(3) as usize);
-    let [text_area, popup_area, rule_area, status_area] = Layout::vertical([
+    let [text_area, popup_area, modeline_area, message_area] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(popup_height as u16),
         Constraint::Length(1),
@@ -53,28 +54,27 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
         );
     }
 
-    // A dim rule separates the buffer from the message line, so the line is
-    // easy to find even when the terminal theme has a low-contrast palette.
+    // The modeline carries the buffer name, point and the major mode; the
+    // message line under it carries prompts and messages.
     frame.render_widget(
-        Paragraph::new("─".repeat(area.width as usize)).style(Style::default().fg(Color::DarkGray)),
-        rule_area,
+        Paragraph::new(modeline_line(ed)).style(modeline_style()),
+        modeline_area,
     );
+    let (message, prompt_cursor) = message_line(ed);
+    frame.render_widget(Paragraph::new(message), message_area);
 
-    let (status, prompt_cursor) = status_line(ed);
-    frame.render_widget(Paragraph::new(status).style(status_style()), status_area);
-
-    // A prompt takes the cursor in the status bar; otherwise it marks the
+    // A prompt takes the cursor in the message line; otherwise it marks the
     // buffer position.
     match prompt_cursor {
         Some(offset) => {
-            let x = status_area.x + offset.min(ed.width.saturating_sub(1)) as u16;
-            frame.set_cursor_position((x, status_area.y));
+            let x = message_area.x + offset.min(ed.width.saturating_sub(1)) as u16;
+            frame.set_cursor_position((x, message_area.y));
         }
         None => {
             let (row, col) = ed.cursor.visual(&ed.buffer, wrap);
             let y = text_area.y + row.saturating_sub(ed.scroll) as u16;
             let x = text_area.x + col.saturating_sub(hscroll) as u16;
-            frame.set_cursor_position((x, y.min(status_area.y.saturating_sub(1))));
+            frame.set_cursor_position((x, y.min(message_area.y.saturating_sub(1))));
         }
     }
 }
@@ -227,9 +227,9 @@ fn spans_from_chars(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
     spans
 }
 
-/// The message line is drawn in the terminal's inverted colours, which keeps
-/// it readable on both light and dark themes (a fixed background does not).
-fn status_style() -> Style {
+/// The modeline is drawn in the terminal's inverted colours, which keeps it
+/// readable on both light and dark themes (a fixed background does not).
+fn modeline_style() -> Style {
     Style::default().add_modifier(Modifier::REVERSED)
 }
 
@@ -443,13 +443,47 @@ fn popup_row(
     Line::from(spans)
 }
 
-/// Build the status bar text plus, when a prompt is waiting for typed input,
-/// the column the terminal cursor should blink at.
-fn status_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
+/// The modeline: ` file row:col percent%` on the left, the detected syntax
+/// ("major mode") flush right, e.g. `doom-modeline-core.el 1344:15 72% Elisp`.
+/// On terminals too narrow for both, the left part is shortened first.
+fn modeline_line(ed: &Editor) -> Line<'static> {
     let mut left = format!(" {}", ed.file_name());
     if ed.buffer.modified {
-        left.push_str(" --modified--");
+        left.push_str(" *");
     }
+    left.push_str(&format!(
+        " {}:{} {}%",
+        ed.cursor.line + 1,
+        ed.cursor.col + 1,
+        percent_of_buffer(ed)
+    ));
+    let right = format!("{} ", ed.highlighter.syntax_name());
+
+    let width = ed.width.max(1);
+    let right_len = right.chars().count();
+    let left = if right_len >= width {
+        String::new()
+    } else {
+        fit_head(&left, width - right_len)
+    };
+    let padding = width.saturating_sub(left.chars().count() + right_len);
+    Line::from(Span::raw(format!("{left}{}{right}", " ".repeat(padding))))
+}
+
+/// Percentage of the buffer above point, by line: `0%` on the first line and
+/// `100%` on the last one, like Emacs' `%p`.
+fn percent_of_buffer(ed: &Editor) -> usize {
+    let lines = ed.buffer.line_count();
+    if lines <= 1 {
+        return 100;
+    }
+    ed.cursor.line * 100 / (lines - 1)
+}
+
+/// The message line: the active prompt, the last message, or the keys of a
+/// pending sequence. Also returns the column the terminal cursor should blink
+/// at while a prompt is waiting for typed input.
+fn message_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
     let mut prompt_cursor = false;
     let mode = match &ed.mode {
         Mode::Search(search) => {
@@ -492,21 +526,32 @@ fn status_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
             }
         }
     };
-    let right = format!("{}:{} ", ed.cursor.line + 1, ed.cursor.col + 1);
-    // Leave one column between the message and the cursor position so the two
-    // never run together on narrow terminals.
-    let room = ed
-        .width
-        .saturating_sub(left.chars().count() + right.chars().count() + 1);
-    let mode = fit_tail(&mode, room);
-    let cursor = prompt_cursor.then(|| left.chars().count() + 1 + mode.chars().count());
-    let padding = room.saturating_sub(mode.chars().count());
-    let text = format!("{left} {mode}{}{right}", " ".repeat(padding));
-    (Line::from(Span::raw(text)), cursor)
+    // A leading space keeps the message off the terminal edge, and the width
+    // is capped so a long question keeps its answer hint at the end.
+    let mode = fit_tail(&mode, ed.width.saturating_sub(1));
+    let cursor = prompt_cursor.then(|| 1 + mode.chars().count());
+    (Line::from(Span::raw(format!(" {mode}"))), cursor)
 }
 
-/// Label in front of a typed file name in the status bar.
+/// Label in front of a typed file name in the message line.
 const FILENAME_PROMPT: &str = "Save file: ";
+
+/// Shorten `text` to `width` cells, keeping the start, so the file name stays
+/// readable on narrow terminals.
+fn fit_head(text: &str, width: usize) -> String {
+    let len = text.chars().count();
+    if len <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+    let head: String = text.chars().take(width - 1).collect();
+    format!("{head}…")
+}
 
 /// Shorten `text` to `width` cells, keeping the end. Questions such as
 /// `Create a/b? (y or n)` stay usable because their answer hint is at the end.
@@ -610,15 +655,17 @@ mod render_tests {
     }
 
     #[test]
-    fn confirm_prompt_is_visible_in_the_status_bar() {
+    fn confirm_prompt_is_visible_in_the_message_line() {
         let mut ed = Editor::new(Buffer::from_text("hi"), Config::default());
         ed.width = 80;
         ed.buffer.path = Some(std::path::PathBuf::from("a/b/file.txt"));
         ed.save();
         assert!(ed.is_confirming());
-        let status = status_line(&ed).0.to_string();
-        assert!(status.contains("Create a/b? (y or n)"), "{status}");
-        assert!(status.ends_with("1:1 "), "{status}");
+        let message = message_line(&ed).0.to_string();
+        assert!(message.contains("Create a/b? (y or n)"), "{message}");
+        // The modeline keeps showing the position while the question is open.
+        let modeline = modeline_line(&ed).to_string();
+        assert!(modeline.contains("1:1"), "{modeline}");
     }
 
     fn search_editor() -> Editor {
@@ -653,21 +700,104 @@ mod render_tests {
             .collect();
         assert!(screen[4].contains("needle here"), "{:?}", screen[4]);
         assert!(screen[5].contains("needle again"), "{:?}", screen[5]);
-        assert!(screen[6].starts_with('─'), "{:?}", screen[6]);
-        assert!(screen[7].contains("[1/2]"), "{:?}", screen[7]);
+        // Row 6 is the modeline, row 7 the message line.
+        assert!(screen[6].contains("[No Name]"), "{:?}", screen[6]);
+        assert!(screen[6].contains('%'), "{:?}", screen[6]);
+        assert!(screen[6].ends_with("Plain Text "), "{:?}", screen[6]);
         assert!(screen[7].contains("Line search: needle"), "{:?}", screen[7]);
         // The selected candidate row is marked with a background.
         let selected_cell = terminal.backend().buffer()[(0, 4)].clone();
         assert_eq!(selected_cell.bg, Color::DarkGray);
-        // The message line is drawn with the terminal's inverted colours.
-        let status_cell = terminal.backend().buffer()[(0, 7)].clone();
-        assert!(status_cell
+        // The modeline is drawn with the terminal's inverted colours.
+        let modeline_cell = terminal.backend().buffer()[(0, 6)].clone();
+        assert!(modeline_cell
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED));
+        // The message line under it is not, so the two do not merge.
+        let message_cell = terminal.backend().buffer()[(0, 7)].clone();
+        assert!(!message_cell
             .modifier
             .contains(ratatui::style::Modifier::REVERSED));
     }
 
     fn cell(terminal: &Terminal<TestBackend>, x: u16, y: u16) -> ratatui::buffer::Cell {
         terminal.backend().buffer()[(x, y)].clone()
+    }
+
+    fn row_text(terminal: &Terminal<TestBackend>, y: u16, width: u16) -> String {
+        (0..width)
+            .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn modeline_shows_name_position_percentage_and_mode() {
+        let mut ed = Editor::new(Buffer::from_text("a\nb\nc\nd\ne\n"), Config::default());
+        ed.buffer.path = Some(std::path::PathBuf::from("dir/file.rs"));
+        ed.highlighter.set_path(ed.buffer.path.as_deref());
+        ed.cursor = Cursor::new(2, 0);
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+
+        // 8 rows: text, modeline, message line.
+        let modeline = row_text(&terminal, 6, 40);
+        assert!(modeline.starts_with(" file.rs 3:1 40%"), "{modeline}");
+        // The mode name is flush right, with no padding after it.
+        assert!(modeline.ends_with("Rust "), "{modeline}");
+        assert_eq!(modeline.chars().count(), 40, "{modeline}");
+        // The message line below is plain.
+        let message = cell(&terminal, 0, 7);
+        assert!(!message
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED));
+        assert_eq!(message.symbol(), " ");
+    }
+
+    #[test]
+    fn modeline_percentage_spans_the_buffer() {
+        let mut ed = Editor::new(Buffer::from_text("a\nb\nc\nd\ne\n"), Config::default());
+        ed.width = 60;
+        // `a\nb\nc\nd\ne\n` has a sixth, empty line after the last newline.
+        assert_eq!(ed.buffer.line_count(), 6);
+        assert_eq!(percent_of_buffer(&ed), 0);
+        ed.cursor = Cursor::new(5, 0);
+        assert_eq!(percent_of_buffer(&ed), 100);
+        ed.cursor = Cursor::new(1, 0);
+        assert_eq!(percent_of_buffer(&ed), 20);
+        // A buffer whose trailing newline leaves nothing after it.
+        let ed = Editor::new(Buffer::from_text("only"), Config::default());
+        assert_eq!(percent_of_buffer(&ed), 100);
+    }
+
+    #[test]
+    fn modeline_marks_a_modified_buffer() {
+        let mut ed = Editor::new(Buffer::from_text("ab"), Config::default());
+        ed.buffer.path = Some(std::path::PathBuf::from("x.py"));
+        ed.highlighter.set_path(ed.buffer.path.as_deref());
+        ed.width = 60;
+        assert!(!modeline_line(&ed).to_string().contains('*'));
+        ed.buffer.modified = true;
+        let modeline = modeline_line(&ed).to_string();
+        assert!(modeline.starts_with(" x.py * 1:1"), "{modeline}");
+    }
+
+    #[test]
+    fn narrow_modeline_shortens_the_name_first() {
+        let mut ed = Editor::new(Buffer::from_text("a\nb\n"), Config::default());
+        ed.buffer.path = Some(std::path::PathBuf::from("a-very-long-file-name.rs"));
+        ed.highlighter.set_path(ed.buffer.path.as_deref());
+        ed.width = 16;
+        let modeline = modeline_line(&ed).to_string();
+        assert_eq!(modeline.chars().count(), 16, "{modeline}");
+        assert!(modeline.ends_with("Rust "), "{modeline}");
+        assert!(modeline.contains('…'), "{modeline}");
+
+        // When not even the mode name fits, the left side is dropped and the
+        // terminal clips the rest.
+        ed.buffer.path = Some(std::path::PathBuf::from("a.rs"));
+        ed.highlighter.set_path(ed.buffer.path.as_deref());
+        ed.width = 4;
+        assert_eq!(modeline_line(&ed).to_string(), "Rust ");
     }
 
     #[test]
@@ -790,9 +920,9 @@ mod render_tests {
             ed.search_input(c);
         }
         assert_eq!(search_popup_height(&ed), 0);
-        let status = status_line(&ed).0.to_string();
-        assert!(status.contains("I-search: needle"), "{status}");
-        assert!(!status.contains("[1/2]"), "{status}");
+        let message = message_line(&ed).0.to_string();
+        assert!(message.contains("I-search: needle"), "{message}");
+        assert!(!message.contains("[1/2]"), "{message}");
     }
 
     #[test]
@@ -803,8 +933,8 @@ mod render_tests {
             ed.search_input(c);
         }
         assert_eq!(search_popup_height(&ed), 0);
-        let status = status_line(&ed).0.to_string();
-        assert!(status.contains("Line search: zzz [no match]"), "{status}");
+        let message = message_line(&ed).0.to_string();
+        assert!(message.contains("Line search: zzz [no match]"), "{message}");
     }
 
     #[test]
@@ -859,7 +989,7 @@ mod render_tests {
         ed.ask_filename_input('a');
         ed.ask_filename_input('b');
 
-        let (line, cursor) = status_line(&ed);
+        let (line, cursor) = message_line(&ed);
         let text = line.to_string();
         assert!(text.contains("Save file: ab"), "{text}");
         let cursor = cursor.expect("prompt cursor");
@@ -868,7 +998,7 @@ mod render_tests {
             text.find("Save file: ab").unwrap() + "Save file: ab".len()
         );
 
-        // Rendered through ratatui the cursor lands on the status row.
+        // Rendered through ratatui the cursor lands on the message row.
         let backend = TestBackend::new(60, 4);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
@@ -885,8 +1015,8 @@ mod render_tests {
             "very/long/directory/name/here/file.txt",
         ));
         ed.save();
-        let status = status_line(&ed).0.to_string();
-        assert!(status.contains("(y or n)"), "{status}");
-        assert_eq!(status.chars().count(), 40, "{status}");
+        let message = message_line(&ed).0.to_string();
+        assert!(message.contains("(y or n)"), "{message}");
+        assert_eq!(message.chars().count(), 40, "{message}");
     }
 }

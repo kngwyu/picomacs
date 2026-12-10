@@ -15,8 +15,8 @@ structure and data flow.
 | `src/command.rs` | `Command` enum, name → command mapping for config files, and `execute()` dispatch into `Editor`. |
 | `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`), config path resolution, JSON merge over built-in defaults. |
 | `src/keymap.rs` | Key notation parser (`C-x`, `M-f`, `C-Space`, `DEL`, sequences), crossterm event → `Key`, and pending-sequence resolution. |
-| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend, two-face syntax and theme sets), file → syntax, theme lookup, per-line styled spans with a version-keyed cache. |
-| `src/ui.rs` | ratatui rendering: soft-wrapped text area, cursor placement, status bar. |
+| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend, two-face syntax and theme sets), file → syntax (whose name the modeline shows), theme lookup, per-line styled spans with a version-keyed cache. |
+| `src/ui.rs` | ratatui rendering: soft-wrapped text area, cursor placement, modeline, message line. |
 | `config/default.json` | Documented copy of the built-in default keybindings. |
 
 ## Data flow
@@ -44,18 +44,36 @@ Buffer (ropey)                actual text mutation, version += 1
       │
       ▼
 ui::draw                      highlights (if version changed), lays out
-                              wrapped rows, candidate popup, rule line,
-                              cursor + status bar
+                              wrapped rows, candidate popup, modeline,
+                              cursor + message line
 ```
 
 Rendering happens once per loop iteration, i.e. after each input event; there
 is no timer.
 
-The bottom of the screen is a one-row `─` rule followed by the message line.
-The message line is drawn with `Modifier::REVERSED` and the terminal's own
-colours, so it stays legible whatever palette the user's terminal has (a fixed
-background colour did not). The rule and the message line are outside the text
-area, so `Editor::height` — and therefore paging — accounts for them.
+The bottom of the screen is a modeline followed by a message line, both one
+row and both outside the text area, so `Editor::height` — and therefore
+paging — accounts for them.
+
+The modeline is drawn with `Modifier::REVERSED` and the terminal's own colours,
+so it stays legible whatever palette the user's terminal has (a fixed
+background colour did not). It reads like a stripped-down doom-modeline:
+
+```
+ file.rs * 1344:15 72%                          Rust
+```
+
+left to right: the file name (`[No Name]` for an unnamed buffer) with `*` when
+modified, `row:col` (1-based), and the percentage of the buffer above point
+(`0%` on the first line, `100%` on the last, line-based like Emacs' `%p`). The
+detected syntax name (`Rust`, `Python`, `Plain Text`, …) is flush right. On a
+terminal too narrow for both, the left part is shortened with `…` first, so
+the mode name stays visible.
+
+Below it the message line carries the active prompt, the last message, or the
+keys of a pending prefix, in the terminal's normal colours so it does not read
+as part of the modeline. When a prompt asks for typed input (`Save file:`) the
+terminal cursor blinks in it; otherwise the cursor stays in the text area.
 
 ## Modes
 
@@ -67,13 +85,13 @@ Two transient modes exist:
     first match at or after the origin, and `C-s`/`C-r` step through every
     occurrence. No list is shown.
   - *Lines* (`M-s l`, `M-s o`, command `search-lines`) is consult-line: every
-    matching line is listed in a popup above the status bar while the cursor
+    matching line is listed in a popup above the modeline while the cursor
     previews the selection; `C-n`/`C-p` (or `DOWN`/`UP`, or `C-s`/`C-r`) walk
     the list, wrapping around.
 
   In both, printable keys extend the query, `RET` accepts and stays at the
   match, `C-g` cancels and restores the original point.
-- **Confirm**: a yes/no question shown in the status bar. `y` accepts, `n`,
+- **Confirm**: a yes/no question shown in the message line. `y` accepts, `n`,
   `ESC`, or `C-g` declines. All other keys are ignored so they cannot leak
   into the buffer. It is currently used only when saving would need to create
   missing parent directories.
@@ -85,7 +103,10 @@ Two transient modes exist:
   terminal cursor is drawn inside the prompt text rather than in the buffer.
 
 `C-g` is hard-wired to cancel so it also aborts a pending prefix such as
-`C-x` or an open question. Other bindings come from the keymap.
+`C-x` or an open question. On its own — no pending sequence and no mode — it
+additionally deactivates the mark (`Quit`), mirroring Emacs' `keyboard-quit`;
+cancelling a prefix or a mode leaves the mark alone. Other bindings come from
+the keymap.
 
 ## Meta keys
 
@@ -149,7 +170,7 @@ Colours come from `two_face`'s theme set (32 themes: base16 variants, Catppuccin
 Dracula, GitHub, gruvbox, Nord, OneHalf, Monokai, Solarized, zenburn, …),
 selected with the `theme` config key; `picomacs --themes` lists the names.
 Lookup ignores case, and an unknown name falls back to
-`base16-ocean.dark` with a status-bar warning at startup. Only the foreground
+`base16-ocean.dark` with a message-line warning at startup. Only the foreground
 colours are applied — the background stays whatever the terminal provides — so
 a theme should roughly match the terminal's light/dark background.
 
@@ -177,7 +198,10 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
   background (ANSI 24 with a fixed light foreground, ANSI 231), so the
   selection is visible whatever the syntax colours or terminal background are.
   A search match inside the region wins over the region's background, and the
-  newline that ends a selected line is not painted.
+  newline that ends a selected line is not painted. Like Emacs, the mark is
+  deactivated afterwards: `C-w` and `M-w` clear it (only a non-empty region
+  counts, so a failed copy keeps it), and a bare `C-g` does too; point does not
+  move. `C-x C-x` needs an active mark, so it reports `No mark set` after one.
 - **Search** is plain substring matching over logical lines — no regex — with
   Emacs' smart case: an all-lowercase query ignores case, any uppercase
   character makes it case-sensitive.
@@ -198,7 +222,7 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
   follows the terminal theme. `Editor::current_match` is `None` when point is
   not on a match, which happens as soon as a typed prefix stops matching.
 
-  The line search's status bar shows `[i/n]`, or `[no match]` when nothing
+  The line search's message line shows `[i/n]`, or `[no match]` when nothing
   matches — search feedback lives there rather than in `Editor::message`, which
   the popup's rows would otherwise compete with.
 
@@ -215,7 +239,7 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
   immediately, without asking about unsaved changes.
 - If the saved file's parent directory does not exist (for example
   `picomacs new/dir/file.txt`), the save asks `Create new/dir? (y or n)` in
-  the status bar. `y` runs `create_dir_all` and then writes; anything else
+  the message line. `y` runs `create_dir_all` and then writes; anything else
   leaves the buffer untouched and modified. An existing parent directory
   never prompts.
 

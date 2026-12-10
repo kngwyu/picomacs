@@ -61,6 +61,11 @@ Initial version.
   `--help` / `-h` and `--version` / `-V` were added; unknown options exit with
   status 2. Redirecting that output onto the config file itself (which the shell
   truncates first) no longer produces a parse warning.
-- Status bar shows file name, modified flag, messages, search prompt, and
-  line:column.
+- A doom-modeline-like modeline at the bottom of the screen: ` file.rs * 3:1
+  40%` on the left (name, modified `*`, row:col, percentage of the buffer) and
+  the detected highlight mode (`Rust`, `Python`, `Plain Text`, …) flush right.
+  Messages and prompts moved to their own line under it, so a long message no
+  longer hides the position. The `─` rule above the message line is gone.
+- `C-g` and a successful `M-w` deactivate the mark, as in Emacs, so the region
+  stops being highlighted (`C-w` already dropped it); point stays where it is.
 - Licensed under the Apache License, Version 2.0 (see `LICENSE`).

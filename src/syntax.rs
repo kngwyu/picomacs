@@ -3,7 +3,7 @@ use ratatui::style::{Color, Style};
 use std::path::Path;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Style as SynStyle, Theme};
-use syntect::parsing::SyntaxSet;
+use syntect::parsing::{SyntaxReference, SyntaxSet};
 use two_face::theme::{extra as extra_themes, LazyThemeSet};
 
 /// Per-line syntax highlighting.
@@ -53,11 +53,7 @@ impl Highlighter {
         if self.cached_version == Some(buffer.version()) {
             return;
         }
-        let syntax = self
-            .tokens
-            .iter()
-            .find_map(|token| self.syntax_set.find_syntax_by_extension(token))
-            .unwrap_or_else(|| self.syntax_set.find_syntax_plain_text());
+        let syntax = pick_syntax(&self.syntax_set, &self.tokens);
         let mut highlighter = HighlightLines::new(syntax, &self.theme);
         self.lines.clear();
         for line in buffer.rope().lines() {
@@ -81,6 +77,21 @@ impl Highlighter {
     pub fn line(&self, line: usize) -> &[(Style, String)] {
         self.lines.get(line).map(Vec::as_slice).unwrap_or(&[])
     }
+
+    /// Name of the syntax definition the buffer is highlighted with, e.g.
+    /// `Rust` or `Plain Text`. Shown on the modeline as the major mode.
+    pub fn syntax_name(&self) -> &str {
+        &pick_syntax(&self.syntax_set, &self.tokens).name
+    }
+}
+
+/// Syntax definition for `tokens`: the first one whose extension or file name
+/// matches, or plain text.
+fn pick_syntax<'a>(syntax_set: &'a SyntaxSet, tokens: &[String]) -> &'a SyntaxReference {
+    tokens
+        .iter()
+        .find_map(|token| syntax_set.find_syntax_by_extension(token))
+        .unwrap_or_else(|| syntax_set.find_syntax_plain_text())
 }
 
 /// Theme used when the configured theme is missing or unknown.
@@ -219,6 +230,27 @@ mod tests {
     #[test]
     fn unknown_extension_falls_back_to_plain_text() {
         assert!(!highlights("a.unknown-ext", "hello\n"));
+        assert_eq!(
+            Highlighter::new(Some(Path::new("a.unknown-ext")), DEFAULT_THEME).syntax_name(),
+            "Plain Text"
+        );
+    }
+
+    #[test]
+    fn syntax_name_matches_the_file() {
+        let name = |path: &str| {
+            Highlighter::new(Some(Path::new(path)), DEFAULT_THEME)
+                .syntax_name()
+                .to_string()
+        };
+        assert_eq!(name("a.rs"), "Rust");
+        assert_eq!(name("a.py"), "Python");
+        assert_eq!(name("a.el"), "Lisp");
+        assert_eq!(name("a.toml"), "TOML");
+        assert_eq!(name("Dockerfile"), "Dockerfile");
+        assert_eq!(name("a.txt"), "Plain Text");
+        assert_eq!(name("a.unknown-ext"), "Plain Text");
+        assert_eq!(Highlighter::new(None, DEFAULT_THEME).syntax_name(), "Plain Text");
     }
 
     fn palette(theme: &str) -> Vec<(u8, u8, u8)> {
@@ -276,3 +308,4 @@ mod tests {
         assert_eq!(text, "just words");
     }
 }
+

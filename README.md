@@ -6,7 +6,7 @@ Tiny, simple, TUI text editor made for editing prompts.
 
 Because I wanted one for editing prompts in [pi](https://pi.dev/).
 
-[Emacs](https://www.gnu.org/software/emacs/) is a great text editor and I'm using it every day. However, I don't want to launch Emacs for editing pi's prompt (I mean, it launches `$EDITOR` by Ctrl+G if you don't know it) because it takes time loading many lisp files. I also don't want to use Emacs daemon mode because it does not simply fit my workflow. So, I want something as lightweight as [pico](https://en.wikipedia.org/wiki/Pico_(text_editor)) or [nano](https://www.nano-editor.org/), but knows more Emacs-like key binds.
+[Emacs](https://www.gnu.org/software/emacs/) is a great text editor and I'm using it every day. However, I don't want to launch Emacs for editing pi's prompt (I mean, it launches `$EDITOR` by Ctrl+G if you don't know it) because it takes time to load many lisp files. I also don't want to use Emacs daemon mode because it does not simply fit my workflow. So, I want something as lightweight as [pico](https://en.wikipedia.org/wiki/Pico_(text_editor)) or [nano](https://www.nano-editor.org/), but knows more Emacs-like key binds.
 
 ## Usage
 
@@ -18,7 +18,10 @@ or
 picomacs <filename>
 ```
 
-Note that file browsing (by Ctrl+F) is not supported.
+## Restriction
+
+- It is designed to edit **a file**. Thus, file browsing (by C-x-F) is not supported.
+- Programmable extension is not supported. It has just a json config.
 
 ## Change Key Binds and Themes
 

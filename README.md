@@ -14,11 +14,11 @@ I'm an Emacs user, but I don't want to launch Emacs everytime because it has man
 picomacs <filename>
 ```
 
-## Change Key Binds
+## Change Key Binds and Themes
 
 Run
 ```
-picomacs default-keybindings > ~/.config/picomacs/config.json
+picomacs default-config > ~/.config/picomacs/config.json
 ```
 
 and edit it.

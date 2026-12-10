@@ -3,10 +3,12 @@ use crate::config::Config;
 use crate::cursor::Cursor;
 use crate::keymap::{Key, Keymap};
 use crate::syntax::Highlighter;
+use std::path::PathBuf;
 
 pub enum Mode {
     Normal,
     Search(Search),
+    Confirm(Confirm),
 }
 
 pub struct Search {
@@ -14,6 +16,13 @@ pub struct Search {
     pub forward: bool,
     /// Where the search started; `C-g` returns here.
     pub origin: Cursor,
+}
+
+/// A yes/no question, currently only "create the missing directories?".
+pub struct Confirm {
+    pub prompt: String,
+    /// Directory to create before retrying the save.
+    pub dir: PathBuf,
 }
 
 struct Snapshot {
@@ -277,13 +286,56 @@ impl Editor {
         self.set_message("Undo".to_string());
     }
 
+    /// Save, first asking whether to create the parent directories when they
+    /// do not exist yet (e.g. `picomacs new/dir/file.txt`).
     pub fn save(&mut self) {
+        let Some(path) = self.buffer.path.clone() else {
+            self.set_message("No file name; cannot save".to_string());
+            return;
+        };
+        match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() && !dir.exists() => {
+                self.message = None;
+                self.mode = Mode::Confirm(Confirm {
+                    prompt: format!("Create {}? (y or n)", dir.display()),
+                    dir: dir.to_path_buf(),
+                });
+            }
+            _ => self.save_now(),
+        }
+    }
+
+    fn save_now(&mut self) {
         match self.buffer.save() {
             Ok(()) => {
                 let name = self.file_name();
                 self.set_message(format!("Saved {name}"));
             }
             Err(err) => self.set_message(format!("{err:#}")),
+        }
+    }
+
+    pub fn is_confirming(&self) -> bool {
+        matches!(self.mode, Mode::Confirm(_))
+    }
+
+    /// Answer "yes": create the missing directory, then save.
+    pub fn confirm_yes(&mut self) {
+        let Mode::Confirm(confirm) = std::mem::replace(&mut self.mode, Mode::Normal) else {
+            return;
+        };
+        if let Err(err) = std::fs::create_dir_all(&confirm.dir) {
+            self.set_message(format!("Cannot create {}: {err}", confirm.dir.display()));
+            return;
+        }
+        self.save_now();
+    }
+
+    /// Answer "no": leave the file unwritten.
+    pub fn confirm_no(&mut self) {
+        if self.is_confirming() {
+            self.mode = Mode::Normal;
+            self.set_message("Save cancelled".to_string());
         }
     }
 
@@ -388,7 +440,7 @@ impl Editor {
                 search.query.push(c);
                 (search.origin, search.forward, search.query.clone())
             }
-            Mode::Normal => return,
+            Mode::Normal | Mode::Confirm(_) => return,
         };
         self.apply_search(origin, &query, forward);
     }
@@ -399,7 +451,7 @@ impl Editor {
                 search.query.pop();
                 (search.origin, search.forward, search.query.clone())
             }
-            Mode::Normal => return,
+            Mode::Normal | Mode::Confirm(_) => return,
         };
         self.apply_search(origin, &query, forward);
     }
@@ -410,7 +462,7 @@ impl Editor {
                 search.forward = forward;
                 search.query.clone()
             }
-            Mode::Normal => return,
+            Mode::Normal | Mode::Confirm(_) => return,
         };
         if query.is_empty() {
             return;
@@ -503,7 +555,7 @@ impl Editor {
 
     // ----- Cancelling -----
 
-    /// `C-g`: cancel a pending key sequence or an active search.
+    /// `C-g`: cancel a pending key sequence, an active search, or a question.
     pub fn cancel(&mut self) {
         let had_pending = !self.pending.is_empty();
         self.pending.clear();
@@ -513,6 +565,7 @@ impl Editor {
                 self.goal_col = None;
                 self.message = None;
             }
+            Mode::Confirm(_) => self.set_message("Save cancelled".to_string()),
             Mode::Normal => {
                 if !had_pending {
                     self.set_message("Quit".to_string());
@@ -634,5 +687,58 @@ mod tests {
         assert_eq!(ed.cursor, Cursor::new(1, 2));
         ed.previous_line();
         assert_eq!(ed.cursor, Cursor::new(0, 22));
+    }
+
+    #[test]
+    fn save_prompts_before_creating_directories() {
+        let root = std::env::temp_dir().join(format!("picomacs-save-yes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("directoryA").join("directoryB").join("file.txt");
+
+        let mut ed = editor("hi");
+        ed.buffer.path = Some(path.clone());
+        ed.save();
+        assert!(ed.is_confirming());
+        assert!(!root.exists());
+
+        ed.confirm_yes();
+        assert!(!ed.is_confirming());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
+        assert_eq!(ed.message.as_deref(), Some("Saved file.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn declining_the_prompt_writes_nothing() {
+        let root = std::env::temp_dir().join(format!("picomacs-save-no-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("missing").join("file.txt");
+
+        let mut ed = editor("hi");
+        ed.buffer.path = Some(path.clone());
+        ed.save();
+        assert!(ed.is_confirming());
+        ed.confirm_no();
+
+        assert!(!ed.is_confirming());
+        assert!(!root.exists());
+        assert!(!path.exists());
+        assert_eq!(ed.message.as_deref(), Some("Save cancelled"));
+    }
+
+    #[test]
+    fn saving_into_an_existing_directory_does_not_prompt() {
+        let root = std::env::temp_dir().join(format!("picomacs-save-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("file.txt");
+
+        let mut ed = editor("hi");
+        ed.buffer.path = Some(path.clone());
+        ed.save();
+
+        assert!(!ed.is_confirming());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

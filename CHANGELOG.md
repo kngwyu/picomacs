@@ -19,7 +19,8 @@ Initial version.
   `C-Space` and `C-x C-x`, single-step undo via `C-_` or `C-x u`.
 - Incremental forward/backward search with `C-s`/`C-r`; `C-g` cancels.
 - File handling: open one file from the command line, `C-x C-s` saves,
-  `C-x C-c` quits.
+  `C-x C-c` quits. Saving into a directory that does not exist yet asks
+  `Create <dir>? (y or n)` instead of failing.
 - Status bar shows file name, modified flag, messages, search prompt, and
   line:column.
 - Licensed under the Apache License, Version 2.0 (see `LICENSE`).

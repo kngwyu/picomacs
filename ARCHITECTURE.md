@@ -53,12 +53,17 @@ is no timer.
 ## Modes
 
 The editor is modeless: every printable key that is not bound inserts itself.
-The only extra mode is a transient incremental search (`C-s` / `C-r`), during
-which printable keys extend the search string. `RET` accepts, `C-g` cancels
-and restores the original point.
+Two transient modes exist:
+
+- **Search** (`C-s` / `C-r`): printable keys extend the search string. `RET`
+  accepts, `C-g` cancels and restores the original point.
+- **Confirm**: a yes/no question shown in the status bar. `y` accepts, `n`,
+  `ESC`, or `C-g` declines. All other keys are ignored so they cannot leak
+  into the buffer. It is currently used only when saving would need to create
+  missing parent directories.
 
 `C-g` is hard-wired to cancel so it also aborts a pending prefix such as
-`C-x`. Other bindings come from the keymap.
+`C-x` or an open question. Other bindings come from the keymap.
 
 ## Cursor and wrapping
 
@@ -103,6 +108,11 @@ for a line, the UI falls back to unstyled text.
   non-existent path opens an empty buffer bound to that path.
 - `C-x C-s` saves; there is no "save as" prompt. `C-x C-c` quits immediately,
   without asking about unsaved changes.
+- If the saved file's parent directory does not exist (for example
+  `picomacs new/dir/file.txt`), the save asks `Create new/dir? (y or n)` in
+  the status bar. `y` runs `create_dir_all` and then writes; anything else
+  leaves the buffer untouched and modified. An existing parent directory
+  never prompts.
 
 ## Configuration
 

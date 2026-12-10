@@ -60,6 +60,15 @@ fn handle_key(editor: &mut Editor, event: KeyEvent) {
         return;
     }
 
+    if editor.is_confirming() {
+        match key {
+            Key::Char('y') | Key::Char('Y') => editor.confirm_yes(),
+            Key::Char('n') | Key::Char('N') | Key::Esc => editor.confirm_no(),
+            _ => {}
+        }
+        return;
+    }
+
     if editor.is_searching() {
         match key {
             Key::Char(c) => editor.search_input(c),
@@ -147,5 +156,52 @@ mod tests {
         press(&mut editor, KeyCode::Char('g'), KeyModifiers::CONTROL);
         assert_eq!(editor.cursor, start);
         assert_eq!(editor.buffer.text(), "abc abc");
+    }
+
+    /// Open a buffer bound to `dirA/dirB/file.txt` under a fresh temp root,
+    /// save it, and return the root along with the editor awaiting an answer.
+    fn save_into_missing_dirs(name: &str) -> (PathBuf, Editor) {
+        let root = std::env::temp_dir().join(format!("picomacs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Buffer::from_text("prompt"), Config::default());
+        editor.buffer.path = Some(root.join("directoryA/directoryB/file.txt"));
+        press(&mut editor, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut editor, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(editor.is_confirming());
+        assert!(!root.exists());
+        (root, editor)
+    }
+
+    #[test]
+    fn yes_creates_directories_and_saves() {
+        let (root, mut editor) = save_into_missing_dirs("yes");
+        press(&mut editor, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(!editor.is_confirming());
+        let path = root.join("directoryA/directoryB/file.txt");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "prompt");
+        assert_eq!(editor.message.as_deref(), Some("Saved file.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn other_keys_are_ignored_while_confirming() {
+        let (root, mut editor) = save_into_missing_dirs("ignore");
+        press(&mut editor, KeyCode::Char('z'), KeyModifiers::NONE);
+        assert!(editor.is_confirming());
+        assert_eq!(editor.buffer.text(), "prompt");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_and_ctrl_g_cancel_the_save() {
+        let (root, mut editor) = save_into_missing_dirs("no");
+        press(&mut editor, KeyCode::Char('n'), KeyModifiers::NONE);
+        assert!(!editor.is_confirming());
+        assert!(!root.exists());
+
+        let (root, mut editor) = save_into_missing_dirs("cancel");
+        press(&mut editor, KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert!(!editor.is_confirming());
+        assert!(!root.exists());
     }
 }

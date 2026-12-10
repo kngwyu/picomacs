@@ -157,6 +157,7 @@ fn status_line(ed: &Editor) -> Line<'static> {
             let direction = if search.forward { "" } else { " backward" };
             format!("I-search{direction}: {}", search.query)
         }
+        Mode::Confirm(confirm) => confirm.prompt.clone(),
         Mode::Normal => {
             if let Some(message) = &ed.message {
                 message.clone()
@@ -172,10 +173,32 @@ fn status_line(ed: &Editor) -> Line<'static> {
         }
     };
     let right = format!("{}:{} ", ed.cursor.line + 1, ed.cursor.col + 1);
-    let used = left.chars().count() + mode.chars().count() + right.chars().count();
-    let padding = ed.width.saturating_sub(used);
-    let text = format!("{left}{mode}{}{right}", " ".repeat(padding));
+    // Leave one column between the message and the cursor position so the two
+    // never run together on narrow terminals.
+    let room = ed
+        .width
+        .saturating_sub(left.chars().count() + right.chars().count() + 1);
+    let mode = fit_tail(&mode, room);
+    let padding = room.saturating_sub(mode.chars().count());
+    let text = format!("{left} {mode}{}{right}", " ".repeat(padding));
     Line::from(Span::raw(text))
+}
+
+/// Shorten `text` to `width` cells, keeping the end. Questions such as
+/// `Create a/b? (y or n)` stay usable because their answer hint is at the end.
+fn fit_tail(text: &str, width: usize) -> String {
+    let len = text.chars().count();
+    if len <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+    let tail: String = text.chars().skip(len + 1 - width).collect();
+    format!("…{tail}")
 }
 
 #[cfg(test)]
@@ -198,6 +221,15 @@ mod tests {
     #[test]
     fn empty_line_has_one_row() {
         assert_eq!(wrap_spans(&[], 10, 0).len(), 1);
+    }
+
+    #[test]
+    fn fit_tail_keeps_the_end_of_long_messages() {
+        assert_eq!(fit_tail("short", 10), "short");
+        assert_eq!(fit_tail("abcdefgh", 8), "abcdefgh");
+        assert_eq!(fit_tail("abcdefghij", 4), "…hij");
+        assert_eq!(fit_tail("abc", 1), "…");
+        assert_eq!(fit_tail("abc", 0), "");
     }
 }
 
@@ -236,5 +268,30 @@ mod render_tests {
         let mut terminal = Terminal::new(TestBackend::new(10, 3)).unwrap();
         ed.cursor = Cursor::new(0, 39);
         terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+    }
+
+    #[test]
+    fn confirm_prompt_is_visible_in_the_status_bar() {
+        let mut ed = Editor::new(Buffer::from_text("hi"), Config::default());
+        ed.width = 80;
+        ed.buffer.path = Some(std::path::PathBuf::from("a/b/file.txt"));
+        ed.save();
+        assert!(ed.is_confirming());
+        let status = status_line(&ed).to_string();
+        assert!(status.contains("Create a/b? (y or n)"), "{status}");
+        assert!(status.ends_with("1:1 "), "{status}");
+    }
+
+    #[test]
+    fn long_confirm_prompt_keeps_the_answer_hint() {
+        let mut ed = Editor::new(Buffer::from_text("hi"), Config::default());
+        ed.width = 40;
+        ed.buffer.path = Some(std::path::PathBuf::from(
+            "very/long/directory/name/here/file.txt",
+        ));
+        ed.save();
+        let status = status_line(&ed).to_string();
+        assert!(status.contains("(y or n)"), "{status}");
+        assert_eq!(status.chars().count(), 40, "{status}");
     }
 }

@@ -123,12 +123,56 @@ pub fn parse_sequence(notation: &str) -> Option<Vec<Key>> {
     }
 }
 
+/// The character the macOS US/ABC layout produces for `Option+letter`.
+///
+/// A terminal with "Option as Meta" turned off sends the composed character
+/// instead of `ESC` + key, so `Option+s` arrives as `ß` rather than `M-s`.
+/// Mapping the composed character back to its letter lets those bindings work
+/// anyway. Uppercase (Option+Shift) results and the dead keys that macOS
+/// composes with the next keystroke (`Option+e`, `i`, `n`, `u`) cannot be
+/// recovered this way. Option+backtick is omitted on purpose because it
+/// produces a plain backtick.
+pub fn option_letter(c: char) -> Option<char> {
+    Some(match c {
+        'å' => 'a',
+        '∫' => 'b',
+        'ç' => 'c',
+        '∂' => 'd',
+        '´' => 'e',
+        'ƒ' => 'f',
+        '©' => 'g',
+        '˙' => 'h',
+        'ˆ' => 'i',
+        '∆' => 'j',
+        '˚' => 'k',
+        '¬' => 'l',
+        'µ' => 'm',
+        '˜' => 'n',
+        'ø' => 'o',
+        'π' => 'p',
+        'œ' => 'q',
+        '®' => 'r',
+        'ß' => 's',
+        '†' => 't',
+        '¨' => 'u',
+        '√' => 'v',
+        '∑' => 'w',
+        '≈' => 'x',
+        '¥' => 'y',
+        'Ω' => 'z',
+        _ => return None,
+    })
+}
+
 /// Convert a crossterm key event into a [`Key`].
 ///
 /// `meta_super` makes the Super and Meta modifiers (Command and Meta on macOS,
 /// reported by terminals that implement the kitty keyboard protocol) behave
 /// like Alt, so `M-x` bindings work with the Command key.
-pub fn from_event(event: &KeyEvent, meta_super: bool) -> Option<Key> {
+///
+/// `meta_option` makes a bare Option-composed character such as `ß` behave
+/// like the `M-s` it stands for (see [`option_letter`]).
+pub fn from_event(event: &KeyEvent, meta_super: bool, meta_option: bool) -> Option<Key> {
     let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
     let super_ = event.modifiers.contains(KeyModifiers::SUPER);
     // Command/Hyper presses are not text: ignore them unless Super is a
@@ -168,6 +212,11 @@ pub fn from_event(event: &KeyEvent, meta_super: bool) -> Option<Key> {
         KeyCode::PageDown => return Some(Key::PageDown),
         _ => return None,
     };
+    if meta_option && !ctrl && !alt {
+        if let Some(letter) = option_letter(ch) {
+            return Some(Key::Alt(letter));
+        }
+    }
     Some(match (ctrl, alt) {
         (true, true) => Key::CtrlAlt(ch),
         (true, false) => Key::Ctrl(ch),
@@ -301,38 +350,66 @@ mod tests {
     fn converts_key_events() {
         let plain = false;
         let event = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event, plain), Some(Key::Ctrl('x')));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Ctrl('x')));
         let event = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT);
-        assert_eq!(from_event(&event, plain), Some(Key::Alt('f')));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Alt('f')));
         let event = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event, plain), Some(Key::Ctrl(' ')));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Ctrl(' ')));
         let event = KeyEvent::new(KeyCode::Char('@'), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event, plain), Some(Key::Ctrl(' ')));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Ctrl(' ')));
         // 0x1f (C-_ / C-/) is decoded by crossterm as Ctrl+7.
         let event = KeyEvent::new(KeyCode::Char('7'), KeyModifiers::CONTROL);
-        assert_eq!(from_event(&event, plain), Some(Key::Ctrl('_')));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Ctrl('_')));
         let event = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
-        assert_eq!(from_event(&event, plain), Some(Key::Char('a')));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Char('a')));
         let event = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
-        assert_eq!(from_event(&event, plain), Some(Key::Backspace));
+        assert_eq!(from_event(&event, plain, plain), Some(Key::Backspace));
+    }
+
+    #[test]
+    fn option_composed_letters_become_meta() {
+        // What a terminal without "Option as Meta" sends for Option+s.
+        let option_s = KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE);
+        assert_eq!(from_event(&option_s, false, true), Some(Key::Alt('s')));
+        // With the mapping off, the character is just text.
+        assert_eq!(from_event(&option_s, false, false), Some(Key::Char('ß')));
+
+        // Symbols outside the letter table and characters the user really
+        // typed are left alone, as are modified characters.
+        let euro = KeyEvent::new(KeyCode::Char('€'), KeyModifiers::NONE);
+        assert_eq!(from_event(&euro, false, true), Some(Key::Char('€')));
+        let accented = KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE);
+        assert_eq!(from_event(&accented, false, true), Some(Key::Char('é')));
+        let ctrl = KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::CONTROL);
+        assert_eq!(from_event(&ctrl, false, true), Some(Key::Ctrl('ß')));
+
+        assert_eq!(option_letter('ƒ'), Some('f'));
+        assert_eq!(option_letter('Ω'), Some('z'));
+        // Option+` is a plain backtick; it must stay typable.
+        assert_eq!(option_letter('`'), None);
+        assert_eq!(option_letter('Í'), None);
+        assert_eq!(option_letter('a'), None);
     }
 
     #[test]
     fn super_and_meta_can_act_as_meta() {
         // Command+s, reported by terminals using the kitty keyboard protocol.
         let cmd_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER);
-        assert_eq!(from_event(&cmd_s, false), None);
-        assert_eq!(from_event(&cmd_s, true), Some(Key::Alt('s')));
+        assert_eq!(from_event(&cmd_s, false, false), None);
+        assert_eq!(from_event(&cmd_s, true, false), Some(Key::Alt('s')));
 
         let cmd_ctrl_s = KeyEvent::new(
             KeyCode::Char('s'),
             KeyModifiers::SUPER | KeyModifiers::CONTROL,
         );
-        assert_eq!(from_event(&cmd_ctrl_s, true), Some(Key::CtrlAlt('s')));
+        assert_eq!(
+            from_event(&cmd_ctrl_s, true, false),
+            Some(Key::CtrlAlt('s'))
+        );
 
         // Meta is always an alias for Alt.
         let meta_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::META);
-        assert_eq!(from_event(&meta_s, false), Some(Key::Alt('s')));
+        assert_eq!(from_event(&meta_s, false, false), Some(Key::Alt('s')));
     }
 
     #[test]

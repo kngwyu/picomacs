@@ -121,8 +121,8 @@ fn inspect_keys() -> Result<()> {
     let _ = write!(
         stdout,
         "picomacs --keys: press keys to see how this terminal reports them.\r\n\
-         Ctrl+C quits. meta_esc = {}, meta_super = {}\r\n\r\n",
-        config.meta_esc, config.meta_super
+         Ctrl+C quits. meta_esc = {}, meta_super = {}, meta_option = {}\r\n\r\n",
+        config.meta_esc, config.meta_super, config.meta_option
     );
     let _ = stdout.flush();
 
@@ -137,11 +137,11 @@ fn inspect_keys() -> Result<()> {
             break;
         }
         let raw = keymap::describe_event(&event);
-        let key = keymap::from_event(&event, config.meta_super);
+        let key = keymap::from_event(&event, config.meta_super, config.meta_option);
         // Show the ESC-prefix reading too, when it applies.
         if key == Some(Key::Esc) && config.meta_esc && event::poll(ESC_META_TIMEOUT)? {
             if let Ok(Event::Key(next)) = event::read() {
-                let next_key = keymap::from_event(&next, config.meta_super);
+                let next_key = keymap::from_event(&next, config.meta_super, config.meta_option);
                 let _ = write!(
                     stdout,
                     "{raw} + {:<16} -> {}\r\n",
@@ -196,13 +196,17 @@ fn pop_keyboard_protocol() {
 }
 
 /// Block until a key press arrives, in picomacs' own [`Key`] terms.
-fn read_key(meta_super: bool) -> Result<Option<Key>> {
+fn read_key(config: &config::Config) -> Result<Option<Key>> {
     loop {
         let Event::Key(event) = event::read()? else {
             continue;
         };
         if matches!(event.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return Ok(keymap::from_event(&event, meta_super));
+            return Ok(keymap::from_event(
+                &event,
+                config.meta_super,
+                config.meta_option,
+            ));
         }
     }
 }
@@ -210,15 +214,14 @@ fn read_key(meta_super: bool) -> Result<Option<Key>> {
 /// `ESC x` means `M-x` when `meta_esc` is set: wait a moment for the second
 /// key, since terminals without the kitty protocol spell Meta that way.
 fn read_key_with_meta(editor: &Editor) -> Result<Option<Key>> {
-    let meta_super = editor.config.meta_super;
-    let Some(key) = read_key(meta_super)? else {
+    let Some(key) = read_key(&editor.config)? else {
         return Ok(None);
     };
     if key != Key::Esc || !editor.config.meta_esc {
         return Ok(Some(key));
     }
     let followed = if event::poll(ESC_META_TIMEOUT)? {
-        read_key(meta_super)?
+        read_key(&editor.config)?
     } else {
         None
     };
@@ -323,7 +326,8 @@ mod tests {
     use crossterm::event::KeyEvent;
 
     fn press(editor: &mut Editor, code: KeyCode, modifiers: KeyModifiers) {
-        let key = keymap::from_event(&KeyEvent::new(code, modifiers), false).expect("mappable key");
+        let key = keymap::from_event(&KeyEvent::new(code, modifiers), false, false)
+            .expect("mappable key");
         handle_key(editor, key);
     }
 

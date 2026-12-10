@@ -23,6 +23,11 @@ Initial version.
   Super/Command can act as Meta with `meta_super`, which turns on the kitty
   keyboard protocol so terminals report it. `picomacs --keys` shows how the
   terminal reports each key, including combined `ESC`+key.
+- Option works as Meta even in a terminal that has Option-as-Meta off:
+  `meta_option` (on by default) maps the characters the macOS US layout
+  produces for Option+letter back to the letter, so `Option+s` (`ß`) runs
+  `M-s` instead of inserting `ß`. The symbols themselves cannot be typed
+  while this is on; set `meta_option` to false to type them.
 - JSON keybinding configuration at `$XDG_CONFIG_HOME/picomacs/config.json`
   (defaults merged with the user file), including multi-key sequences such as
   `C-x C-s`.

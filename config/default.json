@@ -15,13 +15,18 @@
     "meta_esc treats ESC followed by a key as Meta (how terminals spell it,",
     "e.g. Ghostty's macos-option-as-alt). meta_super also treats Super/Command",
     "as Meta and turns on the kitty keyboard protocol so terminals report it;",
-    "use `picomacs --keys` to see what your keys actually send."
+    "use `picomacs --keys` to see what your keys actually send.",
+    "meta_option turns the character macOS sends for Option+letter (Option+s",
+    "arrives as ß when the terminal has no Option-as-Meta setting) back into",
+    "the Meta key, so M-s works anyway. Those symbols then cannot be typed;",
+    "set meta_option to false if you want to type them."
   ],
   "wrap": true,
   "tab_width": 4,
   "theme": "base16-ocean.dark",
   "meta_esc": true,
   "meta_super": false,
+  "meta_option": true,
   "keybindings": {
     "C-f": "forward-char",
     "C-b": "backward-char",

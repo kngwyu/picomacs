@@ -19,6 +19,11 @@ pub struct Config {
     /// Treat the Super (Command on macOS) modifier as Meta and ask the
     /// terminal for the kitty keyboard protocol so it reports it at all.
     pub meta_super: bool,
+    /// Treat the characters the macOS US layout produces with Option (where
+    /// the terminal has no "Option as Meta") as Meta: `Option+s`, which
+    /// arrives as `ß`, runs `M-s`. Those symbols cannot be typed while this
+    /// is on.
+    pub meta_option: bool,
 }
 
 impl Default for Config {
@@ -30,6 +35,7 @@ impl Default for Config {
             theme: crate::syntax::DEFAULT_THEME.to_string(),
             meta_esc: true,
             meta_super: false,
+            meta_option: true,
         }
     }
 }
@@ -87,6 +93,10 @@ impl Config {
         fields.insert("meta_esc".to_string(), serde_json::json!(self.meta_esc));
         fields.insert("meta_super".to_string(), serde_json::json!(self.meta_super));
         fields.insert(
+            "meta_option".to_string(),
+            serde_json::json!(self.meta_option),
+        );
+        fields.insert(
             "keybindings".to_string(),
             serde_json::to_value(keybindings).unwrap_or_default(),
         );
@@ -121,6 +131,9 @@ impl Config {
         }
         if let Some(flag) = raw.get("meta_super").and_then(|v| v.as_bool()) {
             self.meta_super = flag;
+        }
+        if let Some(flag) = raw.get("meta_option").and_then(|v| v.as_bool()) {
+            self.meta_option = flag;
         }
     }
 }
@@ -227,6 +240,7 @@ mod tests {
         assert_eq!(raw["wrap"], serde_json::json!(true));
         assert_eq!(raw["tab_width"], serde_json::json!(4));
         assert_eq!(raw["theme"], serde_json::json!("base16-ocean.dark"));
+        assert_eq!(raw["meta_option"], serde_json::json!(true));
         assert_eq!(
             raw["keybindings"],
             serde_json::to_value(&config.keybindings).unwrap()
@@ -285,12 +299,19 @@ mod tests {
         let mut config = Config::default();
         assert!(config.meta_esc);
         assert!(!config.meta_super);
-        config.merge(serde_json::json!({ "meta_esc": false, "meta_super": true }));
+        assert!(config.meta_option);
+        config.merge(serde_json::json!({
+            "meta_esc": false,
+            "meta_super": true,
+            "meta_option": false
+        }));
         assert!(!config.meta_esc);
         assert!(config.meta_super);
+        assert!(!config.meta_option);
         let raw: serde_json::Value = serde_json::from_str(&config.to_json()).unwrap();
         assert_eq!(raw["meta_esc"], serde_json::json!(false));
         assert_eq!(raw["meta_super"], serde_json::json!(true));
+        assert_eq!(raw["meta_option"], serde_json::json!(false));
     }
 
     #[test]
@@ -310,6 +331,7 @@ mod tests {
         assert_eq!(raw["theme"], serde_json::json!(defaults.theme));
         assert_eq!(raw["meta_esc"], serde_json::json!(defaults.meta_esc));
         assert_eq!(raw["meta_super"], serde_json::json!(defaults.meta_super));
+        assert_eq!(raw["meta_option"], serde_json::json!(defaults.meta_option));
         assert_eq!(
             raw["keybindings"],
             serde_json::to_value(&defaults.keybindings).unwrap()

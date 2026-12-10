@@ -102,6 +102,15 @@ Terminals have no portable Meta modifier, so three spellings are accepted as
   on exit, because crossterm only reports `SUPER`/`META` once the terminal has
   been asked for the kitty keyboard protocol; terminals without support ignore
   the request.
+- The composed character the macOS US layout produces for `Option+letter`
+  (`meta_option`, default on). A terminal with Option-as-Meta off sends no
+  modifier at all: `Option+s` arrives as `ß`. `keymap::option_letter` maps the
+  26 letters back, so `M-s` works without any terminal configuration. The
+  trade-off is that those symbols (`ß`, `ƒ`, `©`, `µ`, `π`, …) can then not be
+  typed; `meta_option = false` restores them. Uppercase results and the dead
+  keys (`Option+e`, `i`, `n`, `u`, which macOS composes with the next key)
+  are deliberately not mapped, and neither is Option+backtick, whose result
+  is an ordinary backtick.
 
 With `meta_super` off, events carrying `Super` or `Hyper` are dropped instead
 of being treated as text, so `Cmd+s` can never insert an `s`.

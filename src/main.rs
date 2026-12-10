@@ -7,15 +7,80 @@ mod keymap;
 mod syntax;
 mod ui;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use command::Command;
 use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
 use editor::Editor;
 use keymap::{Key, Resolution};
 use std::path::PathBuf;
 
+const USAGE: &str = "\
+picomacs - tiny TUI editor for editing prompts
+
+Usage:
+  picomacs [FILE]
+
+Options:
+      --config    print the effective configuration as JSON and exit
+  -h, --help      show this help and exit
+  -V, --version   show the version and exit";
+
+/// What the command line asked for.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Edit(Option<PathBuf>),
+    PrintConfig,
+    Help,
+    Version,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Action> {
+    let mut path = None;
+    for arg in args {
+        match arg.as_str() {
+            "--config" => return Ok(Action::PrintConfig),
+            "-h" | "--help" => return Ok(Action::Help),
+            "-V" | "--version" => return Ok(Action::Version),
+            other if other.starts_with('-') && other != "-" => {
+                bail!("unknown option `{other}`")
+            }
+            other => {
+                if path.is_some() {
+                    bail!("only one file can be opened");
+                }
+                path = Some(PathBuf::from(other));
+            }
+        }
+    }
+    Ok(Action::Edit(path))
+}
+
 fn main() -> Result<()> {
-    let path = std::env::args().nth(1).map(PathBuf::from);
+    let action = match parse_args(std::env::args().skip(1)) {
+        Ok(action) => action,
+        Err(err) => {
+            eprintln!("picomacs: {err}");
+            eprintln!("Try `picomacs --help` for more information.");
+            std::process::exit(2);
+        }
+    };
+    let path = match action {
+        Action::Edit(path) => path,
+        Action::PrintConfig => {
+            // Written before the terminal is set up so this works in a pipe.
+            print!("{}", config::Config::load().to_json());
+            return Ok(());
+        }
+        Action::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Action::Version => {
+            println!("picomacs {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+    };
+
     let config = config::Config::load();
     let buffer = match &path {
         Some(path) => buffer::Buffer::load(path)?,
@@ -131,6 +196,27 @@ mod tests {
 
     fn press(editor: &mut Editor, code: KeyCode, modifiers: KeyModifiers) {
         handle_key(editor, KeyEvent::new(code, modifiers));
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_command_line_actions() {
+        assert_eq!(parse_args(args(&[])).unwrap(), Action::Edit(None));
+        assert_eq!(
+            parse_args(args(&["notes.md"])).unwrap(),
+            Action::Edit(Some(PathBuf::from("notes.md")))
+        );
+        assert_eq!(
+            parse_args(args(&["--config"])).unwrap(),
+            Action::PrintConfig
+        );
+        assert_eq!(parse_args(args(&["-h"])).unwrap(), Action::Help);
+        assert_eq!(parse_args(args(&["--version"])).unwrap(), Action::Version);
+        assert!(parse_args(args(&["--nope"])).is_err());
+        assert!(parse_args(args(&["a.md", "b.md"])).is_err());
     }
 
     #[test]

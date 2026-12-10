@@ -23,6 +23,11 @@ Initial version.
   `Create <dir>? (y or n)` instead of failing.
 - Starting without a file and pressing `C-x C-s` asks `Save file:` for a name;
   a leading `~` expands to `$HOME`. `ESC`/`C-g` cancels.
+- `picomacs --config` prints the effective configuration as JSON and exits, so
+  `picomacs --config > ~/.config/picomacs/config.json` gives an editable file.
+  `--help` / `-h` and `--version` / `-V` were added; unknown options exit with
+  status 2. Redirecting that output onto the config file itself (which the shell
+  truncates first) no longer produces a parse warning.
 - Status bar shows file name, modified flag, messages, search prompt, and
   line:column.
 - Licensed under the Apache License, Version 2.0 (see `LICENSE`).

@@ -8,7 +8,7 @@ structure and data flow.
 
 | File | Responsibility |
 |---|---|
-| `src/main.rs` | Entry point: parse the optional file argument, load config, run the terminal event loop, translate key events into commands. |
+| `src/main.rs` | Entry point: parse the command line (`[FILE]`, `--config`, `--help`, `--version`), load config, run the terminal event loop, translate key events into commands. |
 | `src/editor.rs` | All mutable editor state (`Editor`): buffer, cursor, mark, scroll, viewport size, mode, kill ring, undo snapshot, search state. Editing and motion operations live here. |
 | `src/buffer.rs` | `Buffer`: `ropey::Rope` plus edit primitives (insert, delete, line/char lookup, load/save). Columns are counted in `char`s, not bytes. |
 | `src/cursor.rs` | Logical `Cursor { line, col }`, movement (char, word, line), and the logical ↔ visual mapping used for soft wrapping. |
@@ -130,13 +130,23 @@ Defaults are embedded in `src/config.rs` and mirrored in
 `~/.config/picomacs/config.json`. If the file exists, its `keybindings` are
 merged over the defaults, and `wrap` / `tab_width` override their defaults.
 Unknown JSON keys are ignored; a malformed file is reported on stderr and the
-defaults are used.
+defaults are used. An empty (or whitespace-only) file counts as absent and is
+ignored silently, because `picomacs --config > <that file>` truncates it before
+picomacs starts.
 
 A binding's key side is the notation described in `keymap.rs`; its value must
 be one of the command names listed in `Command::from_name`, or `""` to remove
 a default binding. The longest
 matching sequence wins, but any sequence that is a prefix of a longer binding
 waits for more input (Emacs-style `C-x` prefixes).
+
+`picomacs --config` prints the *effective* configuration — defaults merged with
+the user file — as pretty JSON on stdout and exits without touching the
+terminal, so `picomacs --config > ~/.config/picomacs/config.json` produces an
+editable file. `Config::to_json` starts from the shipped `config/default.json`
+(keeping its `_comment` block) and overwrites `wrap`, `tab_width`, and the whole
+`keybindings` map, sorted for a stable diff. Because the output is a complete
+config, writing it back is a no-op round trip.
 
 ## Non-goals
 

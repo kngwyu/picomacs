@@ -1,7 +1,9 @@
 {
   "_comment": [
-    "picomacs configuration. Copy this file to",
-    "$XDG_CONFIG_HOME/picomacs/config.json (usually ~/.config/picomacs/config.json).",
+    "picomacs configuration. Generate it with",
+    "`picomacs --config > $XDG_CONFIG_HOME/picomacs/config.json`",
+    "(usually ~/.config/picomacs/config.json) and edit it.",
+    "Regenerating replaces the whole file, so keep a copy of your edits.",
     "Entries under keybindings override the built-in defaults; omit any key you",
     "want to keep. Key notation: C-x = Ctrl+x, M-x = Alt+x, C-Space, DEL, RET,",
     "TAB, UP, DOWN, LEFT, RIGHT, HOME, END, PGUP, PGDN. A sequence of keys is",

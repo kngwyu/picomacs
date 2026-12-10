@@ -35,6 +35,9 @@ Initial version.
   arrow/Home/End/PageUp/PageDown keys.
 - Editing: `C-d`, `DEL`/`C-h`, `C-k`, `C-o`, `C-w`, `M-w`, `C-y`, mark with
   `C-Space` and `C-x C-x`, single-step undo via `C-_` or `C-x u`.
+- The active region is drawn on its own background (dark blue, light text), so
+  a `C-Space` selection is visible instead of looking like ordinary text; a
+  search match inside the region still uses the search colour.
 - `C-s`/`C-r` are incremental search: they move point match by match, with no
   list.
 - Both search kinds highlight every match in the buffer: the one under the

@@ -81,6 +81,7 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
 
 fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>> {
     let marks = search_marks(ed);
+    let region = ed.region_range();
     let height = ed.height;
     let line_count = ed.buffer.line_count();
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -103,12 +104,13 @@ fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>>
         let styles = ed.highlighter.line(line);
         let ranges = marks.map(|marks| marks.ranges_on(line)).unwrap_or_default();
         let current = marks.and_then(|marks| marks.current_on(line));
+        let region = region_on(ed, region, line);
         let rows = if styles.is_empty() && ed.buffer.line_len(line) > 0 {
             // Highlighter fallback: never hide text.
             let plain = [(Style::default(), ed.buffer.line_text(line))];
-            wrap_spans(&plain, wrap, hscroll, &ranges, current)
+            wrap_spans(&plain, wrap, hscroll, &ranges, current, region)
         } else {
-            wrap_spans(styles, wrap, hscroll, &ranges, current)
+            wrap_spans(styles, wrap, hscroll, &ranges, current, region)
         };
         for (row_index, row) in rows.into_iter().enumerate() {
             if line == start_line && row_index < skip {
@@ -126,6 +128,20 @@ fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>>
     out
 }
 
+/// Column range of the region on `line`, clipped to the line's own chars so
+/// the newline that ends a selected line is not painted.
+fn region_on(ed: &Editor, region: Option<(usize, usize)>, line: usize) -> Option<(usize, usize)> {
+    let (start, end) = region?;
+    let line_start = ed.buffer.line_char_idx(line, 0);
+    let line_end = line_start + ed.buffer.line_len(line);
+    let from = start.max(line_start);
+    let to = end.min(line_end);
+    if from >= to {
+        return None;
+    }
+    Some((from - line_start, to - line_start))
+}
+
 /// Slice styled spans into visual rows of `wrap` columns. `wrap == 0` keeps a
 /// single row (horizontal scrolling via `hscroll` instead).
 fn wrap_spans(
@@ -134,6 +150,7 @@ fn wrap_spans(
     hscroll: usize,
     ranges: &[(usize, usize)],
     current: Option<(usize, usize)>,
+    region: Option<(usize, usize)>,
 ) -> Vec<Vec<Span<'static>>> {
     let mut chars: Vec<(char, Style)> = Vec::new();
     let mut col = 0;
@@ -141,7 +158,7 @@ fn wrap_spans(
         for c in text.chars() {
             // Tabs occupy one cell so layout and cursor math agree.
             let c = if c == '\t' { ' ' } else { c };
-            let style = match_style_at(ranges, current, col).unwrap_or(*style);
+            let style = match_style_at(ranges, current, region, col).unwrap_or(*style);
             chars.push((c, style));
             col += 1;
         }
@@ -163,10 +180,12 @@ fn wrap_spans(
     rows.into_iter().map(spans_from_chars).collect()
 }
 
-/// Style for column `col`, if it falls inside one of the match ranges.
+/// Style for column `col`, if it falls inside a search match or the region.
+/// A search match wins over the region.
 fn match_style_at(
     ranges: &[(usize, usize)],
     current: Option<(usize, usize)>,
+    region: Option<(usize, usize)>,
     col: usize,
 ) -> Option<Style> {
     if let Some((start, end)) = current {
@@ -174,10 +193,14 @@ fn match_style_at(
             return Some(current_match_style());
         }
     }
-    ranges
+    if ranges
         .iter()
         .any(|(start, end)| col >= *start && col < *end)
-        .then(match_style)
+    {
+        return Some(match_style());
+    }
+    let (start, end) = region?;
+    (col >= start && col < end).then(region_style)
 }
 
 fn spans_from_chars(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
@@ -265,6 +288,15 @@ fn current_match_style() -> Style {
         .fg(Color::Black)
         .bg(Color::Indexed(11))
         .add_modifier(Modifier::BOLD)
+}
+
+/// The active region gets a background of its own that stands out from both
+/// light and dark terminal backgrounds, with a fixed light foreground so the
+/// text stays readable whatever the syntax colours are.
+fn region_style() -> Style {
+    Style::default()
+        .fg(Color::Indexed(231))
+        .bg(Color::Indexed(24))
 }
 
 /// Most candidates shown at once; the list scrolls beyond that.
@@ -382,7 +414,7 @@ fn popup_row(
     for (index, (c, style)) in chars.iter().enumerate().take(end).skip(offset) {
         // A match keeps its own background, so it stays visible on the
         // selected row; other characters take the row's background.
-        let style = match match_style_at(ranges, current, index) {
+        let style = match match_style_at(ranges, current, None, index) {
             Some(match_style) => match_style,
             None if selected => Style::default()
                 .fg(style.fg.unwrap_or(Color::Reset))
@@ -505,6 +537,7 @@ mod tests {
             0,
             &[],
             None,
+            None,
         );
         assert_eq!(rows.len(), 2);
         assert!(rows[1].is_empty());
@@ -518,13 +551,14 @@ mod tests {
             0,
             &[],
             None,
+            None,
         );
         assert_eq!(rows.len(), 2);
     }
 
     #[test]
     fn empty_line_has_one_row() {
-        assert_eq!(wrap_spans(&[], 10, 0, &[], None).len(), 1);
+        assert_eq!(wrap_spans(&[], 10, 0, &[], None, None).len(), 1);
     }
 
     #[test]
@@ -703,6 +737,46 @@ mod render_tests {
         for x in 0..3 {
             assert_eq!(cell(&terminal, x, 0).bg, Color::Reset);
         }
+    }
+
+    #[test]
+    fn the_region_is_painted_across_lines_but_not_the_newline() {
+        let mut ed = Editor::new(
+            Buffer::from_text("alpha beta\ngamma delta\nepsilon\n"),
+            Config::default(),
+        );
+        ed.cursor = Cursor::new(0, 6);
+        ed.set_mark();
+        ed.cursor = Cursor::new(1, 5);
+        assert_eq!(ed.region_range(), Some((6, 16)));
+
+        let mut terminal = Terminal::new(TestBackend::new(24, 6)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+
+        let region_cell = cell(&terminal, 6, 0);
+        assert_eq!(region_cell.bg, Color::Indexed(24));
+        assert_eq!(region_cell.fg, Color::Indexed(231));
+        // The line's trailing newline column stays unselected.
+        assert_ne!(cell(&terminal, 10, 0).bg, Color::Indexed(24));
+        // Before the mark nothing changes.
+        for x in 0..6 {
+            assert_ne!(cell(&terminal, x, 0).bg, Color::Indexed(24), "x={x}");
+        }
+        // Line 1 is selected up to the cursor and no further.
+        for x in 0..5 {
+            assert_eq!(cell(&terminal, x, 1).bg, Color::Indexed(24), "x={x}");
+        }
+        for x in 5..11 {
+            assert_ne!(cell(&terminal, x, 1).bg, Color::Indexed(24), "x={x}");
+        }
+        // The line after the region is untouched.
+        assert_ne!(cell(&terminal, 0, 2).bg, Color::Indexed(24));
+
+        // An empty region and no mark paint nothing, as before.
+        ed.cursor = ed.mark.unwrap();
+        assert_eq!(ed.region_range(), None);
+        ed.mark = None;
+        assert_eq!(ed.region_range(), None);
     }
 
     #[test]

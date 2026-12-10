@@ -293,6 +293,14 @@ impl Editor {
         self.set_message("Mark set".to_string());
     }
 
+    /// Char-index range between mark and point, so the UI can paint the
+    /// active region. `None` without a mark or while the region is empty.
+    pub fn region_range(&self) -> Option<(usize, usize)> {
+        let mark = self.mark?;
+        let (start, end, _) = region(&self.buffer, mark, self.cursor);
+        (start < end).then_some((start, end))
+    }
+
     pub fn exchange_point_and_mark(&mut self) {
         match self.mark {
             Some(mark) => {

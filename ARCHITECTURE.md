@@ -172,7 +172,12 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
 - **Kill ring** is a `Vec<String>`; `C-k`, `C-w` push, `C-y` yanks the most
   recent entry. No appending of consecutive kills.
 - **Region** uses `mark` (`C-Space`) and point. `C-w` kills, `M-w` copies;
-  `C-x C-x` swaps point and mark.
+  `C-x C-x` swaps point and mark. `Editor::region_range()` exposes the
+  char-index range, which `ui` clips per line and paints with its own
+  background (ANSI 24 with a fixed light foreground, ANSI 231), so the
+  selection is visible whatever the syntax colours or terminal background are.
+  A search match inside the region wins over the region's background, and the
+  newline that ends a selected line is not painted.
 - **Search** is plain substring matching over logical lines — no regex — with
   Emacs' smart case: an all-lowercase query ignores case, any uppercase
   character makes it case-sensitive.

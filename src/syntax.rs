@@ -28,17 +28,25 @@ impl Highlighter {
             .cloned()
             .or_else(|| theme_set.themes.values().next().cloned())
             .expect("syntect ships default themes");
-        let extension = path
+        let mut highlighter = Self {
+            syntax_set,
+            theme,
+            extension: None,
+            cached_version: None,
+            lines: Vec::new(),
+        };
+        highlighter.set_path(path);
+        highlighter
+    }
+
+    /// Point the highlighter at a new file, e.g. after `save` asked for a
+    /// name. Forces a refresh so the new extension is picked up.
+    pub fn set_path(&mut self, path: Option<&Path>) {
+        self.extension = path
             .and_then(|p| p.extension())
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.to_ascii_lowercase());
-        Self {
-            syntax_set,
-            theme,
-            extension,
-            cached_version: None,
-            lines: Vec::new(),
-        }
+        self.cached_version = None;
     }
 
     /// Re-highlight the buffer if it changed since the last call.

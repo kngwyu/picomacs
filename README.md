@@ -11,14 +11,20 @@ I'm an Emacs user, but I don't want to launch Emacs everytime because it has man
 ## Usage
 
 ```
+picomacs
+```
+or
+```
 picomacs <filename>
 ```
+
+Note that file browsing (by Ctrl+F) is not supported.
 
 ## Change Key Binds and Themes
 
 Run
 ```
-picomacs default-config > ~/.config/picomacs/config.json
+picomacs --config > ~/.config/picomacs/config.json
 ```
 
 and edit it.

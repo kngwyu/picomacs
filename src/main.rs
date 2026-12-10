@@ -60,6 +60,17 @@ fn handle_key(editor: &mut Editor, event: KeyEvent) {
         return;
     }
 
+    if editor.is_asking_filename() {
+        match key {
+            Key::Char(c) if !c.is_control() => editor.ask_filename_input(c),
+            Key::Backspace => editor.ask_filename_backspace(),
+            Key::Enter => editor.ask_filename_accept(),
+            Key::Esc => editor.cancel(),
+            _ => {}
+        }
+        return;
+    }
+
     if editor.is_confirming() {
         match key {
             Key::Char('y') | Key::Char('Y') => editor.confirm_yes(),
@@ -181,6 +192,43 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "prompt");
         assert_eq!(editor.message.as_deref(), Some("Saved file.txt"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saving_without_a_filename_asks_for_one() {
+        let root = std::env::temp_dir().join(format!("picomacs-name-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("prompt.md");
+
+        let mut editor = Editor::new(Buffer::from_text("write me"), Config::default());
+        press(&mut editor, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut editor, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(editor.is_asking_filename());
+
+        for c in path.to_str().unwrap().chars() {
+            press(&mut editor, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        // Typing the name must not touch the buffer.
+        assert_eq!(editor.buffer.text(), "write me");
+
+        press(&mut editor, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!editor.is_asking_filename());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "write me");
+        assert_eq!(editor.buffer.path.as_deref(), Some(path.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn filename_prompt_can_be_cancelled_with_escape() {
+        let mut editor = Editor::new(Buffer::from_text("x"), Config::default());
+        press(&mut editor, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut editor, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(editor.is_asking_filename());
+        press(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!editor.is_asking_filename());
+        assert!(editor.buffer.path.is_none());
+        assert_eq!(editor.buffer.text(), "x");
     }
 
     #[test]

@@ -39,16 +39,26 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
     let lines = visible_lines(ed, wrap, hscroll);
     frame.render_widget(Paragraph::new(lines), text_area);
 
-    let (row, col) = ed.cursor.visual(&ed.buffer, wrap);
-    let y = text_area.y + row.saturating_sub(ed.scroll) as u16;
-    let x = text_area.x + col.saturating_sub(hscroll) as u16;
-    frame.set_cursor_position((x, y.min(status_area.y.saturating_sub(1))));
-
-    let status = status_line(ed);
+    let (status, prompt_cursor) = status_line(ed);
     frame.render_widget(
         Paragraph::new(status).style(Style::default().bg(Color::DarkGray).fg(Color::White)),
         status_area,
     );
+
+    // A prompt takes the cursor in the status bar; otherwise it marks the
+    // buffer position.
+    match prompt_cursor {
+        Some(offset) => {
+            let x = status_area.x + offset.min(ed.width.saturating_sub(1)) as u16;
+            frame.set_cursor_position((x, status_area.y));
+        }
+        None => {
+            let (row, col) = ed.cursor.visual(&ed.buffer, wrap);
+            let y = text_area.y + row.saturating_sub(ed.scroll) as u16;
+            let x = text_area.x + col.saturating_sub(hscroll) as u16;
+            frame.set_cursor_position((x, y.min(status_area.y.saturating_sub(1))));
+        }
+    }
 }
 
 fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>> {
@@ -147,17 +157,24 @@ fn spans_from_chars(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
     spans
 }
 
-fn status_line(ed: &Editor) -> Line<'static> {
+/// Build the status bar text plus, when a prompt is waiting for typed input,
+/// the column the terminal cursor should blink at.
+fn status_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
     let mut left = format!(" {}", ed.file_name());
     if ed.buffer.modified {
         left.push_str(" --modified--");
     }
+    let mut prompt_cursor = false;
     let mode = match &ed.mode {
         Mode::Search(search) => {
             let direction = if search.forward { "" } else { " backward" };
             format!("I-search{direction}: {}", search.query)
         }
         Mode::Confirm(confirm) => confirm.prompt.clone(),
+        Mode::AskFilename(prompt) => {
+            prompt_cursor = true;
+            format!("{FILENAME_PROMPT}{}", prompt.input)
+        }
         Mode::Normal => {
             if let Some(message) = &ed.message {
                 message.clone()
@@ -179,10 +196,14 @@ fn status_line(ed: &Editor) -> Line<'static> {
         .width
         .saturating_sub(left.chars().count() + right.chars().count() + 1);
     let mode = fit_tail(&mode, room);
+    let cursor = prompt_cursor.then(|| left.chars().count() + 1 + mode.chars().count());
     let padding = room.saturating_sub(mode.chars().count());
     let text = format!("{left} {mode}{}{right}", " ".repeat(padding));
-    Line::from(Span::raw(text))
+    (Line::from(Span::raw(text)), cursor)
 }
+
+/// Label in front of a typed file name in the status bar.
+const FILENAME_PROMPT: &str = "Save file: ";
 
 /// Shorten `text` to `width` cells, keeping the end. Questions such as
 /// `Create a/b? (y or n)` stay usable because their answer hint is at the end.
@@ -277,9 +298,36 @@ mod render_tests {
         ed.buffer.path = Some(std::path::PathBuf::from("a/b/file.txt"));
         ed.save();
         assert!(ed.is_confirming());
-        let status = status_line(&ed).to_string();
+        let status = status_line(&ed).0.to_string();
         assert!(status.contains("Create a/b? (y or n)"), "{status}");
         assert!(status.ends_with("1:1 "), "{status}");
+    }
+
+    #[test]
+    fn filename_prompt_shows_input_and_puts_the_cursor_at_its_end() {
+        let mut ed = Editor::new(Buffer::from_text("hi"), Config::default());
+        ed.width = 60;
+        ed.save();
+        assert!(ed.is_asking_filename());
+        ed.ask_filename_input('a');
+        ed.ask_filename_input('b');
+
+        let (line, cursor) = status_line(&ed);
+        let text = line.to_string();
+        assert!(text.contains("Save file: ab"), "{text}");
+        let cursor = cursor.expect("prompt cursor");
+        assert_eq!(
+            cursor,
+            text.find("Save file: ab").unwrap() + "Save file: ab".len()
+        );
+
+        // Rendered through ratatui the cursor lands on the status row.
+        let backend = TestBackend::new(60, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        let position = terminal.get_cursor_position().unwrap();
+        assert_eq!(position.y, 3);
+        assert_eq!(position.x as usize, cursor as u16 as usize);
     }
 
     #[test]
@@ -290,7 +338,7 @@ mod render_tests {
             "very/long/directory/name/here/file.txt",
         ));
         ed.save();
-        let status = status_line(&ed).to_string();
+        let status = status_line(&ed).0.to_string();
         assert!(status.contains("(y or n)"), "{status}");
         assert_eq!(status.chars().count(), 40, "{status}");
     }

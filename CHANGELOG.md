@@ -21,6 +21,8 @@ Initial version.
 - File handling: open one file from the command line, `C-x C-s` saves,
   `C-x C-c` quits. Saving into a directory that does not exist yet asks
   `Create <dir>? (y or n)` instead of failing.
+- Starting without a file and pressing `C-x C-s` asks `Save file:` for a name;
+  a leading `~` expands to `$HOME`. `ESC`/`C-g` cancels.
 - Status bar shows file name, modified flag, messages, search prompt, and
   line:column.
 - Licensed under the Apache License, Version 2.0 (see `LICENSE`).

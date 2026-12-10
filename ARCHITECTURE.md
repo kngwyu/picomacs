@@ -61,6 +61,12 @@ Two transient modes exist:
   `ESC`, or `C-g` declines. All other keys are ignored so they cannot leak
   into the buffer. It is currently used only when saving would need to create
   missing parent directories.
+- **AskFilename**: the `Save file:` prompt shown when an unnamed buffer is
+  saved. Printable keys and `BACKSPACE` edit the name, `RET` accepts, `ESC` or
+  `C-g` cancels. Accepting binds the path to the buffer, updates the
+  highlighter (so the new extension drives syntax highlighting), and then runs
+  the normal save, which may chain into the **Confirm** question above. The
+  terminal cursor is drawn inside the prompt text rather than in the buffer.
 
 `C-g` is hard-wired to cancel so it also aborts a pending prefix such as
 `C-x` or an open question. Other bindings come from the keymap.
@@ -106,8 +112,10 @@ for a line, the UI falls back to unstyled text.
   the buffer ends. It is incremental from the search origin while typing.
 - Files are loaded as UTF-8 with CRLF normalized to LF and saved as LF. A
   non-existent path opens an empty buffer bound to that path.
-- `C-x C-s` saves; there is no "save as" prompt. `C-x C-c` quits immediately,
-  without asking about unsaved changes.
+- `C-x C-s` saves. An unnamed buffer (started without a file argument) asks
+  for a name first; a leading `~` in the typed name expands to `$HOME`. There
+  is no separate "save as" command for named buffers. `C-x C-c` quits
+  immediately, without asking about unsaved changes.
 - If the saved file's parent directory does not exist (for example
   `picomacs new/dir/file.txt`), the save asks `Create new/dir? (y or n)` in
   the status bar. `y` runs `create_dir_all` and then writes; anything else

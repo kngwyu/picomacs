@@ -9,6 +9,7 @@ pub enum Mode {
     Normal,
     Search(Search),
     Confirm(Confirm),
+    AskFilename(AskFilename),
 }
 
 pub struct Search {
@@ -23,6 +24,11 @@ pub struct Confirm {
     pub prompt: String,
     /// Directory to create before retrying the save.
     pub dir: PathBuf,
+}
+
+/// The "Save file:" prompt shown when an unnamed buffer is saved.
+pub struct AskFilename {
+    pub input: String,
 }
 
 struct Snapshot {
@@ -286,11 +292,15 @@ impl Editor {
         self.set_message("Undo".to_string());
     }
 
-    /// Save, first asking whether to create the parent directories when they
-    /// do not exist yet (e.g. `picomacs new/dir/file.txt`).
+    /// Save. An unnamed buffer first asks for a file name; then, if the parent
+    /// directories do not exist yet (e.g. `new/dir/file.txt`), it asks whether
+    /// to create them.
     pub fn save(&mut self) {
         let Some(path) = self.buffer.path.clone() else {
-            self.set_message("No file name; cannot save".to_string());
+            self.message = None;
+            self.mode = Mode::AskFilename(AskFilename {
+                input: String::new(),
+            });
             return;
         };
         match path.parent() {
@@ -337,6 +347,38 @@ impl Editor {
             self.mode = Mode::Normal;
             self.set_message("Save cancelled".to_string());
         }
+    }
+
+    pub fn is_asking_filename(&self) -> bool {
+        matches!(self.mode, Mode::AskFilename(_))
+    }
+
+    pub fn ask_filename_input(&mut self, c: char) {
+        if let Mode::AskFilename(prompt) = &mut self.mode {
+            prompt.input.push(c);
+        }
+    }
+
+    pub fn ask_filename_backspace(&mut self) {
+        if let Mode::AskFilename(prompt) = &mut self.mode {
+            prompt.input.pop();
+        }
+    }
+
+    /// Accept the typed name, bind the buffer to it, and save. This can chain
+    /// into the "create directory?" question.
+    pub fn ask_filename_accept(&mut self) {
+        let Mode::AskFilename(prompt) = std::mem::replace(&mut self.mode, Mode::Normal) else {
+            return;
+        };
+        let name = prompt.input.trim();
+        if name.is_empty() {
+            self.set_message("Save cancelled".to_string());
+            return;
+        }
+        self.buffer.path = Some(expand_tilde(name));
+        self.highlighter.set_path(self.buffer.path.as_deref());
+        self.save();
     }
 
     // ----- Motion -----
@@ -440,7 +482,7 @@ impl Editor {
                 search.query.push(c);
                 (search.origin, search.forward, search.query.clone())
             }
-            Mode::Normal | Mode::Confirm(_) => return,
+            Mode::Normal | Mode::Confirm(_) | Mode::AskFilename(_) => return,
         };
         self.apply_search(origin, &query, forward);
     }
@@ -451,7 +493,7 @@ impl Editor {
                 search.query.pop();
                 (search.origin, search.forward, search.query.clone())
             }
-            Mode::Normal | Mode::Confirm(_) => return,
+            Mode::Normal | Mode::Confirm(_) | Mode::AskFilename(_) => return,
         };
         self.apply_search(origin, &query, forward);
     }
@@ -462,7 +504,7 @@ impl Editor {
                 search.forward = forward;
                 search.query.clone()
             }
-            Mode::Normal | Mode::Confirm(_) => return,
+            Mode::Normal | Mode::Confirm(_) | Mode::AskFilename(_) => return,
         };
         if query.is_empty() {
             return;
@@ -565,7 +607,9 @@ impl Editor {
                 self.goal_col = None;
                 self.message = None;
             }
-            Mode::Confirm(_) => self.set_message("Save cancelled".to_string()),
+            Mode::Confirm(_) | Mode::AskFilename(_) => {
+                self.set_message("Save cancelled".to_string())
+            }
             Mode::Normal => {
                 if !had_pending {
                     self.set_message("Quit".to_string());
@@ -583,6 +627,25 @@ fn region(buf: &Buffer, mark: Cursor, point: Cursor) -> (usize, usize, Cursor) {
         (mark_idx, point_idx, mark)
     } else {
         (point_idx, mark_idx, point)
+    }
+}
+
+/// Expand a leading `~` (or `~/...`) using `$HOME`; other paths pass through.
+fn expand_tilde(input: &str) -> PathBuf {
+    expand_tilde_with(input, std::env::var_os("HOME").map(PathBuf::from))
+}
+
+fn expand_tilde_with(input: &str, home: Option<PathBuf>) -> PathBuf {
+    let Some(rest) = input.strip_prefix('~') else {
+        return PathBuf::from(input);
+    };
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        // `~user/...` is not supported; treat it literally.
+        return PathBuf::from(input);
+    }
+    match home {
+        Some(home) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(input),
     }
 }
 
@@ -724,6 +787,104 @@ mod tests {
         assert!(!root.exists());
         assert!(!path.exists());
         assert_eq!(ed.message.as_deref(), Some("Save cancelled"));
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("picomacs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn type_name(ed: &mut Editor, name: &str) {
+        for c in name.chars() {
+            ed.ask_filename_input(c);
+        }
+    }
+
+    #[test]
+    fn unnamed_buffer_asks_for_a_filename() {
+        let root = temp_root("ask-name");
+        let path = root.join("out.md");
+        let mut ed = editor("prompt");
+        assert!(ed.buffer.path.is_none());
+
+        ed.save();
+        assert!(ed.is_asking_filename());
+        assert!(!path.exists());
+
+        type_name(&mut ed, path.to_str().unwrap());
+        ed.ask_filename_accept();
+
+        assert!(!ed.is_asking_filename());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "prompt");
+        assert_eq!(ed.buffer.path.as_deref(), Some(path.as_path()));
+        assert_eq!(ed.file_name(), "out.md");
+        assert!(!ed.buffer.modified);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn filename_prompt_accepts_backspace() {
+        let mut ed = editor("x");
+        ed.save();
+        type_name(&mut ed, "ab");
+        ed.ask_filename_backspace();
+        assert!(matches!(&ed.mode, Mode::AskFilename(p) if p.input == "a"));
+    }
+
+    #[test]
+    fn empty_or_cancelled_filename_save_writes_nothing() {
+        let mut ed = editor("x");
+        ed.save();
+        ed.ask_filename_accept();
+        assert!(!ed.is_asking_filename());
+        assert!(ed.buffer.path.is_none());
+        assert_eq!(ed.message.as_deref(), Some("Save cancelled"));
+
+        ed.save();
+        ed.cancel();
+        assert!(!ed.is_asking_filename());
+        assert_eq!(ed.message.as_deref(), Some("Save cancelled"));
+        assert!(ed.buffer.path.is_none());
+    }
+
+    #[test]
+    fn save_as_into_a_missing_directory_chains_into_the_create_prompt() {
+        let root = temp_root("ask-name-dir");
+        let path = root.join("new").join("file.txt");
+        let mut ed = editor("hi");
+        ed.save();
+        type_name(&mut ed, path.to_str().unwrap());
+        ed.ask_filename_accept();
+
+        assert!(ed.is_confirming());
+        assert!(!root.join("new").exists());
+        ed.confirm_yes();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tilde_expands_only_for_home_style_paths() {
+        let home = PathBuf::from("/home/u");
+        assert_eq!(
+            expand_tilde_with("~/notes/a.md", Some(home.clone())),
+            PathBuf::from("/home/u/notes/a.md")
+        );
+        assert_eq!(
+            expand_tilde_with("~", Some(home.clone())),
+            PathBuf::from("/home/u")
+        );
+        assert_eq!(
+            expand_tilde_with("~user/a", Some(home.clone())),
+            PathBuf::from("~user/a")
+        );
+        assert_eq!(
+            expand_tilde_with("plain/a", Some(home.clone())),
+            PathBuf::from("plain/a")
+        );
+        assert_eq!(expand_tilde_with("~/a", None), PathBuf::from("~/a"));
     }
 
     #[test]

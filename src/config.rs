@@ -12,6 +12,9 @@ pub struct Config {
     pub keybindings: HashMap<String, String>,
     pub wrap: bool,
     pub tab_width: usize,
+    /// Draw a tab as `»` instead of a blank cell, so indentation made with
+    /// tabs is not mistaken for a formatting error.
+    pub show_tabs: bool,
     /// Syntax highlighting theme name, as listed by `picomacs --themes`.
     pub theme: String,
     /// Treat a lone `ESC` followed by a key as the Meta modifier.
@@ -32,6 +35,7 @@ impl Default for Config {
             keybindings: default_keybindings(),
             wrap: true,
             tab_width: 4,
+            show_tabs: true,
             theme: crate::syntax::DEFAULT_THEME.to_string(),
             meta_esc: true,
             meta_super: false,
@@ -89,6 +93,7 @@ impl Config {
         };
         fields.insert("wrap".to_string(), serde_json::json!(self.wrap));
         fields.insert("tab_width".to_string(), serde_json::json!(self.tab_width));
+        fields.insert("show_tabs".to_string(), serde_json::json!(self.show_tabs));
         fields.insert("theme".to_string(), serde_json::json!(self.theme));
         fields.insert("meta_esc".to_string(), serde_json::json!(self.meta_esc));
         fields.insert("meta_super".to_string(), serde_json::json!(self.meta_super));
@@ -122,6 +127,9 @@ impl Config {
         }
         if let Some(tab_width) = raw.get("tab_width").and_then(|v| v.as_u64()) {
             self.tab_width = tab_width as usize;
+        }
+        if let Some(flag) = raw.get("show_tabs").and_then(|v| v.as_bool()) {
+            self.show_tabs = flag;
         }
         if let Some(theme) = raw.get("theme").and_then(|v| v.as_str()) {
             self.theme = theme.to_string();
@@ -239,6 +247,7 @@ mod tests {
         let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(raw["wrap"], serde_json::json!(true));
         assert_eq!(raw["tab_width"], serde_json::json!(4));
+        assert_eq!(raw["show_tabs"], serde_json::json!(true));
         assert_eq!(raw["theme"], serde_json::json!("base16-ocean.dark"));
         assert_eq!(raw["meta_option"], serde_json::json!(true));
         assert_eq!(
@@ -251,6 +260,7 @@ mod tests {
         assert_eq!(reloaded.keybindings, config.keybindings);
         assert_eq!(reloaded.wrap, config.wrap);
         assert_eq!(reloaded.tab_width, config.tab_width);
+        assert_eq!(reloaded.show_tabs, config.show_tabs);
         assert_eq!(reloaded.theme, config.theme);
     }
 
@@ -315,6 +325,16 @@ mod tests {
     }
 
     #[test]
+    fn tab_markers_can_be_turned_off() {
+        let mut config = Config::default();
+        assert!(config.show_tabs);
+        config.merge(serde_json::json!({ "show_tabs": false }));
+        assert!(!config.show_tabs);
+        let raw: serde_json::Value = serde_json::from_str(&config.to_json()).unwrap();
+        assert_eq!(raw["show_tabs"], serde_json::json!(false));
+    }
+
+    #[test]
     fn merge_can_remove_a_binding() {
         let mut config = Config::default();
         config.merge(serde_json::json!({ "keybindings": { "C-f": "" } }));
@@ -328,6 +348,7 @@ mod tests {
         let defaults = Config::default();
         assert_eq!(raw["wrap"], serde_json::json!(defaults.wrap));
         assert_eq!(raw["tab_width"], serde_json::json!(defaults.tab_width));
+        assert_eq!(raw["show_tabs"], serde_json::json!(defaults.show_tabs));
         assert_eq!(raw["theme"], serde_json::json!(defaults.theme));
         assert_eq!(raw["meta_esc"], serde_json::json!(defaults.meta_esc));
         assert_eq!(raw["meta_super"], serde_json::json!(defaults.meta_super));

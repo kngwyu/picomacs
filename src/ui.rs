@@ -82,6 +82,7 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
 fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>> {
     let marks = search_marks(ed);
     let region = ed.region_range();
+    let show_tabs = ed.config.show_tabs;
     let height = ed.height;
     let line_count = ed.buffer.line_count();
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -108,9 +109,9 @@ fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>>
         let rows = if styles.is_empty() && ed.buffer.line_len(line) > 0 {
             // Highlighter fallback: never hide text.
             let plain = [(Style::default(), ed.buffer.line_text(line))];
-            wrap_spans(&plain, wrap, hscroll, &ranges, current, region)
+            wrap_spans(&plain, wrap, hscroll, &ranges, current, region, show_tabs)
         } else {
-            wrap_spans(styles, wrap, hscroll, &ranges, current, region)
+            wrap_spans(styles, wrap, hscroll, &ranges, current, region, show_tabs)
         };
         for (row_index, row) in rows.into_iter().enumerate() {
             if line == start_line && row_index < skip {
@@ -151,15 +152,14 @@ fn wrap_spans(
     ranges: &[(usize, usize)],
     current: Option<(usize, usize)>,
     region: Option<(usize, usize)>,
+    show_tabs: bool,
 ) -> Vec<Vec<Span<'static>>> {
     let mut chars: Vec<(char, Style)> = Vec::new();
     let mut col = 0;
     for (style, text) in spans {
         for c in text.chars() {
-            // Tabs occupy one cell so layout and cursor math agree.
-            let c = if c == '\t' { ' ' } else { c };
             let style = match_style_at(ranges, current, region, col).unwrap_or(*style);
-            chars.push((c, style));
+            chars.push(display_char(c, style, show_tabs));
             col += 1;
         }
     }
@@ -178,6 +178,20 @@ fn wrap_spans(
         }
     }
     rows.into_iter().map(spans_from_chars).collect()
+}
+
+/// One cell of text: a tab never widens, because the layout and cursor math
+/// count one cell per char. With `show_tabs` it is drawn as `»` and dimmed so
+/// the marker is distinguishable from a `»` that is really in the text.
+fn display_char(c: char, style: Style, show_tabs: bool) -> (char, Style) {
+    if c != '\t' {
+        return (c, style);
+    }
+    if show_tabs {
+        ('»', style.add_modifier(Modifier::DIM))
+    } else {
+        (' ', style)
+    }
 }
 
 /// Style for column `col`, if it falls inside a search match or the region.
@@ -341,13 +355,15 @@ fn search_popup(ed: &Editor, width: usize, height: usize) -> Vec<Line<'static>> 
         .skip(first)
         .take(height)
         .map(|(position, index)| {
-            let hit = search.matches[*index];
-            let is_selected = position == selected;
-            let ranges = marks
-                .map(|marks| marks.ranges_on(hit.line))
-                .unwrap_or_default();
-            let current = marks.and_then(|marks| marks.current_on(hit.line));
-            popup_row(ed, hit, &ranges, current, text_width, gutter, is_selected)
+            popup_row(
+                ed,
+                search.matches[*index],
+                marks,
+                text_width,
+                gutter,
+                position == selected,
+                ed.config.show_tabs,
+            )
         })
         .collect()
 }
@@ -355,12 +371,16 @@ fn search_popup(ed: &Editor, width: usize, height: usize) -> Vec<Line<'static>> 
 fn popup_row(
     ed: &Editor,
     hit: Hit,
-    ranges: &[(usize, usize)],
-    current: Option<(usize, usize)>,
+    marks: Option<Marks>,
     text_width: usize,
     gutter: usize,
     selected: bool,
+    show_tabs: bool,
 ) -> Line<'static> {
+    let ranges = marks
+        .map(|marks| marks.ranges_on(hit.line))
+        .unwrap_or_default();
+    let current = marks.and_then(|marks| marks.current_on(hit.line));
     let row_style = if selected {
         Style::default().bg(Color::DarkGray)
     } else {
@@ -414,22 +434,23 @@ fn popup_row(
     for (index, (c, style)) in chars.iter().enumerate().take(end).skip(offset) {
         // A match keeps its own background, so it stays visible on the
         // selected row; other characters take the row's background.
-        let style = match match_style_at(ranges, current, None, index) {
+        let style = match match_style_at(&ranges, current, None, index) {
             Some(match_style) => match_style,
             None if selected => Style::default()
                 .fg(style.fg.unwrap_or(Color::Reset))
                 .patch(row_style),
             None => *style,
         };
+        let (c, style) = display_char(*c, style, show_tabs);
         match run_style {
-            Some(current) if current == style => run.push(*c),
+            Some(current) if current == style => run.push(c),
             Some(current) => {
                 spans.push(Span::styled(std::mem::take(&mut run), current));
-                run.push(*c);
+                run.push(c);
                 run_style = Some(style);
             }
             None => {
-                run.push(*c);
+                run.push(c);
                 run_style = Some(style);
             }
         }
@@ -583,6 +604,7 @@ mod tests {
             &[],
             None,
             None,
+            true,
         );
         assert_eq!(rows.len(), 2);
         assert!(rows[1].is_empty());
@@ -597,13 +619,32 @@ mod tests {
             &[],
             None,
             None,
+            true,
         );
         assert_eq!(rows.len(), 2);
     }
 
     #[test]
     fn empty_line_has_one_row() {
-        assert_eq!(wrap_spans(&[], 10, 0, &[], None, None).len(), 1);
+        assert_eq!(wrap_spans(&[], 10, 0, &[], None, None, true).len(), 1);
+    }
+
+    #[test]
+    fn a_tab_keeps_one_cell_and_shows_a_marker() {
+        let line = [(Style::default(), "\t\tx\t".to_string())];
+        let rows = wrap_spans(&line, 0, 0, &[], None, None, true);
+        let text: String = rows[0].iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, "»»x»");
+        // Three tabs and one char, so wrapping at 4 keeps a single row.
+        assert_eq!(wrap_spans(&line, 4, 0, &[], None, None, true).len(), 2);
+    }
+
+    #[test]
+    fn a_tab_is_blank_without_show_tabs() {
+        let line = [(Style::default(), "\tx".to_string())];
+        let rows = wrap_spans(&line, 0, 0, &[], None, None, false);
+        let text: String = rows[0].iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, " x");
     }
 
     #[test]
@@ -652,6 +693,20 @@ mod render_tests {
         let mut terminal = Terminal::new(TestBackend::new(10, 3)).unwrap();
         ed.cursor = Cursor::new(0, 39);
         terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+    }
+
+    #[test]
+    fn a_tab_is_drawn_as_one_marked_cell() {
+        let mut ed = Editor::new(Buffer::from_text("\t\"id\": 1\n"), Config::default());
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        // One past the tab: the marker must not shift the following text.
+        ed.cursor = Cursor::new(0, 1);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        let text: String = (0..6)
+            .map(|x| cell(&terminal, x, 0).symbol().to_string())
+            .collect();
+        assert_eq!(text, "»\"id\":");
+        assert_eq!(terminal.get_cursor_position().unwrap(), (1, 0).into());
     }
 
     #[test]

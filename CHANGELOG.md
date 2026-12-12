@@ -69,3 +69,9 @@ Initial version.
 - `C-g` and a successful `M-w` deactivate the mark, as in Emacs, so the region
   stops being highlighted (`C-w` already dropped it); point stays where it is.
 - Licensed under the Apache License, Version 2.0 (see `LICENSE`).
+- A tab in the buffer is drawn as a dimmed `»` in a single cell instead of a
+  blank one, so indentation written with tabs (usually by another tool) is not
+  mistaken for a formatting error; the layout and cursor columns stay
+  char-for-char, since a tab still occupies one cell. Turn it off with
+  `"show_tabs": false` to get the old blank cell. The line-search popup uses
+  the same marker.

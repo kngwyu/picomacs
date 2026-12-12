@@ -13,7 +13,7 @@ structure and data flow.
 | `src/buffer.rs` | `Buffer`: `ropey::Rope` plus edit primitives (insert, delete, line/char lookup, load/save). Columns are counted in `char`s, not bytes. |
 | `src/cursor.rs` | Logical `Cursor { line, col }`, movement (char, word, line), and the logical ↔ visual mapping used for soft wrapping. |
 | `src/command.rs` | `Command` enum, name → command mapping for config files, and `execute()` dispatch into `Editor`. |
-| `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`), config path resolution, JSON merge over built-in defaults. |
+| `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`, `show_tabs`), config path resolution, JSON merge over built-in defaults. |
 | `src/keymap.rs` | Key notation parser (`C-x`, `M-f`, `C-Space`, `DEL`, sequences), crossterm event → `Key`, and pending-sequence resolution. |
 | `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend, two-face syntax and theme sets), file → syntax (whose name the modeline shows), theme lookup, per-line styled spans with a version-keyed cache. |
 | `src/ui.rs` | ratatui rendering: soft-wrapped text area, cursor placement, modeline, message line. |
@@ -155,8 +155,13 @@ remapped key (for example the right Command key) actually sends.
 - `Editor::wrap_width()` returns the terminal width when `wrap` is true and
   `0` otherwise. Width `0` means one visual row per logical line; long lines
   are then horizontally scrolled to keep the cursor visible.
-- Tabs are rendered as one cell (they are normally inserted as spaces per
-  `tab_width`), which keeps layout and cursor math consistent.
+- Tabs are rendered as one cell: the char-to-cell identity is what every
+  layout computation relies on, so a tab cannot widen to the next tab stop.
+  `show_tabs` (on by default) draws it as a dimmed `»` instead of a blank, so
+  indentation made with tabs is visible; with it off the tab is a plain
+  space. picomacs itself inserts `tab_width` spaces, so tabs only arrive from
+  files written by other tools. The line-search popup uses the same marker,
+  which keeps its char-based column windows aligned.
 
 ## Highlighting
 
@@ -249,8 +254,8 @@ Defaults are embedded in `src/config.rs` and mirrored in
 `config/default.json`. On startup picomacs reads
 `$XDG_CONFIG_HOME/picomacs/config.json` or, if unset,
 `~/.config/picomacs/config.json`. If the file exists, its `keybindings` are
-merged over the defaults, and `wrap` / `tab_width` / `theme` override their
-defaults.
+merged over the defaults, and `wrap` / `tab_width` / `show_tabs` / `theme`
+override their defaults.
 Unknown JSON keys are ignored; a malformed file is reported on stderr and the
 defaults are used. An empty (or whitespace-only) file counts as absent and is
 ignored silently, because `picomacs --config > <that file>` truncates it before
@@ -266,8 +271,8 @@ waits for more input (Emacs-style `C-x` prefixes).
 the user file — as pretty JSON on stdout and exits without touching the
 terminal, so `picomacs --config > ~/.config/picomacs/config.json` produces an
 editable file. `Config::to_json` starts from the shipped `config/default.json`
-(keeping its `_comment` block) and overwrites `wrap`, `tab_width`, and the whole
-`keybindings` map, sorted for a stable diff. Because the output is a complete
+(keeping its `_comment` block) and overwrites `wrap`, `tab_width`, `show_tabs`,
+and the whole `keybindings` map, sorted for a stable diff. Because the output is a complete
 config, writing it back is a no-op round trip.
 
 ## Non-goals

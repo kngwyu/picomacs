@@ -19,10 +19,14 @@
     "meta_option turns the character macOS sends for Option+letter (Option+s",
     "arrives as ß when the terminal has no Option-as-Meta setting) back into",
     "the Meta key, so M-s works anyway. Those symbols then cannot be typed;",
-    "set meta_option to false if you want to type them."
+    "set meta_option to false if you want to type them.",
+    "show_tabs draws every tab as » in a single cell, so indentation made with",
+    "tabs cannot be mistaken for a formatting error. Set it to false for a blank",
+    "cell instead."
   ],
   "wrap": true,
   "tab_width": 4,
+  "show_tabs": true,
   "theme": "base16-ocean.dark",
   "meta_esc": true,
   "meta_super": false,

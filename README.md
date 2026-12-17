@@ -30,9 +30,15 @@ Run
 picomacs --config > ~/.config/picomacs/config.json
 ```
 
-and edit it.
+and edit it by picomacs or any other text editor.
 
 You can check available themes in [two-face](https://docs.rs/two-face/latest/two_face/#themes) library.
+
+## Install
+
+```
+cargo install --git https://github.com/kngwyu/picomacs.git
+```
 
 ## License
 

@@ -17,9 +17,9 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
         return;
     }
 
-    // The search candidate list takes rows from the text area rather than
-    // covering it, so the cursor stays visible above the popup.
-    let popup_height = search_popup_height(ed).min(area.height.saturating_sub(3) as usize);
+    // Candidate lists (search lines or yank history) take rows from the text
+    // area rather than covering it, so the cursor stays visible above them.
+    let popup_height = popup_height(ed).min(area.height.saturating_sub(3) as usize);
     let [text_area, popup_area, modeline_area, message_area] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(popup_height as u16),
@@ -52,10 +52,12 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
     frame.render_widget(Paragraph::new(lines), text_area);
 
     if popup_height > 0 {
-        frame.render_widget(
-            Paragraph::new(search_popup(ed, popup_area.width as usize, popup_height)),
-            popup_area,
-        );
+        let popup = if ed.is_yank_history() {
+            yank_history_popup(ed, popup_area.width as usize, popup_height)
+        } else {
+            search_popup(ed, popup_area.width as usize, popup_height)
+        };
+        frame.render_widget(Paragraph::new(popup), popup_area);
     }
 
     // The modeline carries the buffer name, point and the major mode; the
@@ -336,6 +338,108 @@ fn search_popup_height(ed: &Editor) -> usize {
         }
         _ => 0,
     }
+}
+
+/// Most yank-history rows shown at once; the list scrolls beyond that.
+const MAX_YANK_ROWS: usize = 10;
+
+fn yank_history_popup_height(ed: &Editor) -> usize {
+    if ed.is_yank_history() {
+        ed.yank_candidates().len().min(MAX_YANK_ROWS)
+    } else {
+        0
+    }
+}
+
+fn popup_height(ed: &Editor) -> usize {
+    if ed.is_yank_history() {
+        yank_history_popup_height(ed)
+    } else {
+        search_popup_height(ed)
+    }
+}
+
+/// One row per yank-history entry, most recent at the top and least recent at
+/// the bottom. Newlines are shown as `↵` so each entry fits on one row.
+fn yank_history_popup(ed: &Editor, width: usize, height: usize) -> Vec<Line<'static>> {
+    let Some(history) = ed.yank_history() else {
+        return Vec::new();
+    };
+    let candidates = ed.yank_candidates();
+    if candidates.is_empty() || height == 0 {
+        return Vec::new();
+    }
+    let selected = history.selected.min(candidates.len() - 1);
+    let first = if selected < height {
+        0
+    } else {
+        selected + 1 - height
+    };
+    let gutter = candidates.len().to_string().len().max(3);
+    // `{:>gutter} │ ` uses `gutter + 3` columns.
+    let text_width = width.saturating_sub(gutter + 3);
+    candidates
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(position, index)| {
+            yank_history_row(
+                &ed.kill_ring[*index],
+                text_width,
+                gutter,
+                position + 1,
+                position == selected,
+                ed.config.show_tabs,
+            )
+        })
+        .collect()
+}
+
+fn yank_history_row(
+    text: &str,
+    width: usize,
+    gutter: usize,
+    rank: usize,
+    selected: bool,
+    show_tabs: bool,
+) -> Line<'static> {
+    let row_style = if selected {
+        Style::default().bg(Color::DarkGray)
+    } else {
+        Style::default()
+    };
+    let mut shown = String::new();
+    for c in text.chars() {
+        match c {
+            '\n' => shown.push('↵'),
+            '\r' => {}
+            '\t' if show_tabs => shown.push('»'),
+            '\t' => shown.push(' '),
+            c if c.is_control() => shown.push(' '),
+            c => shown.push(c),
+        }
+    }
+    let shown = fit_popup_text(&shown, width);
+    Line::from(vec![
+        Span::styled(format!("{:>gutter$} │ ", rank, gutter = gutter), row_style),
+        Span::styled(shown, row_style),
+    ])
+}
+
+/// Shorten a single popup line to `width` cells on a grapheme boundary,
+/// marking the clipped end with `…`.
+fn fit_popup_text(text: &str, width: usize) -> String {
+    if display::display_width(text) <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let (start, end) = display::slice_cells(text, 0, width - 1);
+    let mut out: String = text.chars().skip(start).take(end - start).collect();
+    out.push('…');
+    out
 }
 
 /// One row per visible candidate: a line number, then the line text windowed
@@ -688,6 +792,17 @@ fn message_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
             prompt_cursor = true;
             format!("{FILENAME_PROMPT}{}", prompt.input)
         }
+        Mode::YankHistory(history) => {
+            prompt_cursor = true;
+            let candidates = ed.yank_candidates();
+            let counter = if candidates.is_empty() {
+                " [no match]".to_string()
+            } else {
+                let current = history.selected.min(candidates.len() - 1);
+                format!(" [{}/{}]", current + 1, candidates.len())
+            };
+            format!("Yank: {}{counter}", history.query)
+        }
         Mode::Normal => {
             if let Some(message) = &ed.message {
                 message.clone()
@@ -860,6 +975,62 @@ mod render_tests {
             ed.search_input(c);
         }
         ed
+    }
+
+    #[test]
+    fn yank_history_popup_lists_recent_entries_from_top_to_bottom() {
+        let mut ed = Editor::new(Buffer::from_text("body\n"), Config::default());
+        ed.kill_ring = vec![
+            "oldest".to_string(),
+            "middle".to_string(),
+            "newest".to_string(),
+        ];
+        ed.start_yank_pop();
+        let message = message_line(&ed).0.to_string();
+        assert!(message.contains("Yank: "), "{message}");
+        assert!(message.contains("[1/3]"), "{message}");
+
+        let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        // 8 rows: 3 text + 3 history rows + modeline + message line.
+        assert_eq!(ed.height, 3);
+        let screen: Vec<String> = (0..8).map(|y| row_text(&terminal, y, 30)).collect();
+        assert!(screen[3].contains("newest"), "{:?}", screen[3]);
+        assert!(screen[4].contains("middle"), "{:?}", screen[4]);
+        assert!(screen[5].contains("oldest"), "{:?}", screen[5]);
+        // Top (most recent) row is selected by default.
+        assert_eq!(cell(&terminal, 0, 3).bg, Color::DarkGray);
+        assert_ne!(cell(&terminal, 0, 4).bg, Color::DarkGray);
+        assert!(screen[7].contains("Yank:"), "{:?}", screen[7]);
+        assert!(screen[7].contains("[1/3]"), "{:?}", screen[7]);
+
+        // Moving down selects the next older entry and previews it.
+        ed.yank_history_next();
+        assert!(
+            ed.buffer.text().starts_with("middle"),
+            "{}",
+            ed.buffer.text()
+        );
+        let rows = yank_history_popup(&ed, 30, MAX_YANK_ROWS);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].to_string(), "  1 │ newest");
+        assert_eq!(rows[1].to_string(), "  2 │ middle");
+        assert_eq!(rows[2].to_string(), "  3 │ oldest");
+    }
+
+    #[test]
+    fn yank_history_popup_shows_newlines_inline_and_filter_no_match() {
+        let mut ed = Editor::new(Buffer::from_text(""), Config::default());
+        ed.kill_ring = vec!["first line\nsecond line".to_string()];
+        ed.start_yank_pop();
+        let rows = yank_history_popup(&ed, 24, MAX_YANK_ROWS);
+        let text = rows[0].to_string();
+        assert!(text.contains("first line↵second"), "{text}");
+        ed.yank_history_input('z');
+        assert!(ed.yank_candidates().is_empty());
+        assert!(yank_history_popup(&ed, 24, MAX_YANK_ROWS).is_empty());
+        let message = message_line(&ed).0.to_string();
+        assert!(message.contains("Yank: z [no match]"), "{message}");
     }
 
     #[test]

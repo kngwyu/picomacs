@@ -10,6 +10,7 @@ pub enum Mode {
     Search(Search),
     Confirm(Confirm),
     AskFilename(AskFilename),
+    YankHistory(YankHistory),
 }
 
 pub struct Search {
@@ -53,6 +54,39 @@ pub struct AskFilename {
     pub input: String,
 }
 
+/// consult-yank-pop style history picker over the kill ring. The most recent
+/// entry is at the top (position 0) and the least recent at the bottom.
+pub struct YankHistory {
+    pub query: String,
+    /// Position in the filtered, most-recent-first candidate list.
+    pub selected: usize,
+    /// Cursor position where the selected entry is previewed.
+    insert_at: Cursor,
+    /// Buffer char range currently occupied by the preview.
+    preview: Option<(usize, usize)>,
+    restore: YankRestore,
+}
+
+enum YankRestore {
+    /// Replacing the text just inserted by `yank`; restore that text on cancel.
+    Existing { text: String, end: Cursor },
+    /// Opened standalone; restore the pre-picker buffer state on cancel.
+    New {
+        snapshot: Snapshot,
+        modified: bool,
+        undo: Option<Snapshot>,
+    },
+}
+
+/// The most recent yank, so `M-y` immediately after `C-y` can replace it.
+struct LastYank {
+    origin: Cursor,
+    range: (usize, usize),
+    end_cursor: Cursor,
+    version: u64,
+}
+
+#[derive(Clone)]
 struct Snapshot {
     text: String,
     cursor: Cursor,
@@ -80,6 +114,8 @@ pub struct Editor {
     pub highlighter: Highlighter,
     /// Pre-edit state for single-step undo.
     undo: Option<Snapshot>,
+    /// Most recent `yank`, used by `consult-yank-pop` to replace its text.
+    last_yank: Option<LastYank>,
     /// Preferred visual column (terminal display cells) for `C-n`/`C-p`.
     goal_col: Option<usize>,
 }
@@ -106,6 +142,7 @@ impl Editor {
             should_quit: false,
             highlighter,
             undo: None,
+            last_yank: None,
             goal_col: None,
         }
     }
@@ -155,6 +192,11 @@ impl Editor {
             text: self.buffer.text(),
             cursor: self.cursor,
         });
+        self.last_yank = None;
+    }
+
+    pub fn clear_last_yank(&mut self) {
+        self.last_yank = None;
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -268,18 +310,228 @@ impl Editor {
 
     pub fn yank(&mut self) {
         let Some(text) = self.kill_ring.last().cloned() else {
+            self.last_yank = None;
             self.set_message("Kill ring is empty".to_string());
             return;
         };
+        let origin = self.cursor;
         self.snapshot();
+        let start = self.buffer.line_char_idx(origin.line, origin.col);
         self.buffer
             .insert_str(self.cursor.line, self.cursor.col, &text);
-        for c in text.chars() {
-            if c == '\n' {
-                self.cursor.line += 1;
-                self.cursor.col = 0;
-            } else {
-                self.cursor.col += 1;
+        let end = start + text.chars().count();
+        self.cursor = advance_cursor(origin, &text);
+        self.last_yank = Some(LastYank {
+            origin,
+            range: (start, end),
+            end_cursor: self.cursor,
+            version: self.buffer.version(),
+        });
+        self.goal_col = None;
+    }
+
+    pub fn is_yank_history(&self) -> bool {
+        matches!(self.mode, Mode::YankHistory(_))
+    }
+
+    pub fn yank_history(&self) -> Option<&YankHistory> {
+        match &self.mode {
+            Mode::YankHistory(history) => Some(history),
+            _ => None,
+        }
+    }
+
+    /// Kill-ring indices matching the current query, most recent first.
+    pub fn yank_candidates(&self) -> Vec<usize> {
+        let query = self
+            .yank_history()
+            .map(|history| history.query.as_str())
+            .unwrap_or("");
+        (0..self.kill_ring.len())
+            .rev()
+            .filter(|index| yank_matches(&self.kill_ring[*index], query))
+            .collect()
+    }
+
+    /// Open a consult-yank-pop style history picker. If the previous command
+    /// was `yank`, its inserted text is replaced; otherwise the selected entry
+    /// is previewed at point.
+    pub fn start_yank_pop(&mut self) {
+        if self.is_yank_history() {
+            return;
+        }
+        if self.kill_ring.is_empty() {
+            self.set_message("Kill ring is empty".to_string());
+            return;
+        }
+        let version = self.buffer.version();
+        let existing = self
+            .last_yank
+            .take()
+            .filter(|last| last.version == version && last.end_cursor == self.cursor);
+        let (insert_at, restore, preview) = match existing {
+            Some(last) => {
+                let text = self.buffer.text_range(last.range.0, last.range.1);
+                (
+                    last.origin,
+                    YankRestore::Existing {
+                        text,
+                        end: last.end_cursor,
+                    },
+                    Some(last.range),
+                )
+            }
+            None => {
+                let snapshot = Snapshot {
+                    text: self.buffer.text(),
+                    cursor: self.cursor,
+                };
+                let modified = self.buffer.modified;
+                let undo = self.undo.take();
+                self.undo = Some(snapshot.clone());
+                (
+                    self.cursor,
+                    YankRestore::New {
+                        snapshot,
+                        modified,
+                        undo,
+                    },
+                    None,
+                )
+            }
+        };
+        self.mode = Mode::YankHistory(YankHistory {
+            query: String::new(),
+            selected: 0,
+            insert_at,
+            preview,
+            restore,
+        });
+        self.message = None;
+        self.update_yank_preview();
+    }
+
+    fn selected_yank_text(&self) -> Option<String> {
+        let selected = self.yank_history()?.selected;
+        let candidates = self.yank_candidates();
+        let index = *candidates.get(selected)?;
+        self.kill_ring.get(index).cloned()
+    }
+
+    fn update_yank_preview(&mut self) {
+        let (insert_at, old_preview) = match &mut self.mode {
+            Mode::YankHistory(history) => (history.insert_at, history.preview.take()),
+            _ => return,
+        };
+        if let Some((start, end)) = old_preview {
+            self.buffer.delete_range(start, end);
+        }
+        match self.selected_yank_text() {
+            Some(text) => {
+                let start = self.buffer.line_char_idx(insert_at.line, insert_at.col);
+                self.buffer.insert_str(insert_at.line, insert_at.col, &text);
+                let end = start + text.chars().count();
+                self.cursor = advance_cursor(insert_at, &text);
+                if let Mode::YankHistory(history) = &mut self.mode {
+                    history.preview = Some((start, end));
+                }
+            }
+            None => {
+                self.cursor = insert_at;
+                if let Mode::YankHistory(history) = &mut self.mode {
+                    history.preview = None;
+                }
+            }
+        }
+        self.goal_col = None;
+    }
+
+    pub fn yank_history_input(&mut self, c: char) {
+        if let Mode::YankHistory(history) = &mut self.mode {
+            history.query.push(c);
+            history.selected = 0;
+        } else {
+            return;
+        }
+        self.update_yank_preview();
+    }
+
+    pub fn yank_history_backspace(&mut self) {
+        if let Mode::YankHistory(history) = &mut self.mode {
+            history.query.pop();
+            history.selected = 0;
+        } else {
+            return;
+        }
+        self.update_yank_preview();
+    }
+
+    pub fn yank_history_next(&mut self) {
+        self.step_yank_history(1);
+    }
+
+    pub fn yank_history_previous(&mut self) {
+        self.step_yank_history(-1);
+    }
+
+    fn step_yank_history(&mut self, step: isize) {
+        let len = self.yank_candidates().len();
+        if len == 0 {
+            return;
+        }
+        if let Mode::YankHistory(history) = &mut self.mode {
+            history.selected = (history.selected as isize + step).rem_euclid(len as isize) as usize;
+        }
+        self.update_yank_preview();
+    }
+
+    pub fn yank_history_accept(&mut self) {
+        let Mode::YankHistory(history) = std::mem::replace(&mut self.mode, Mode::Normal) else {
+            return;
+        };
+        if let Some((start, end)) = history.preview {
+            self.last_yank = Some(LastYank {
+                origin: history.insert_at,
+                range: (start, end),
+                end_cursor: self.cursor,
+                version: self.buffer.version(),
+            });
+            self.message = None;
+        } else {
+            self.restore_yank_history(history);
+        }
+    }
+
+    fn restore_yank_history(&mut self, history: YankHistory) {
+        match history.restore {
+            YankRestore::Existing { text, end } => {
+                if let Some((start, end)) = history.preview {
+                    self.buffer.delete_range(start, end);
+                }
+                let start = self
+                    .buffer
+                    .line_char_idx(history.insert_at.line, history.insert_at.col);
+                self.buffer
+                    .insert_str(history.insert_at.line, history.insert_at.col, &text);
+                let end_idx = start + text.chars().count();
+                self.cursor = end;
+                self.last_yank = Some(LastYank {
+                    origin: history.insert_at,
+                    range: (start, end_idx),
+                    end_cursor: end,
+                    version: self.buffer.version(),
+                });
+            }
+            YankRestore::New {
+                snapshot,
+                modified,
+                undo,
+            } => {
+                self.buffer.set_text(&snapshot.text);
+                self.buffer.modified = modified;
+                self.cursor = snapshot.cursor;
+                self.undo = undo;
+                self.last_yank = None;
             }
         }
         self.goal_col = None;
@@ -288,6 +540,7 @@ impl Editor {
     fn push_kill(&mut self, text: String) {
         if !text.is_empty() {
             self.kill_ring.push(text);
+            self.last_yank = None;
         }
     }
 
@@ -320,6 +573,7 @@ impl Editor {
             self.set_message("Nothing to undo".to_string());
             return;
         };
+        self.last_yank = None;
         self.buffer.set_text(&snapshot.text);
         self.cursor = snapshot.cursor;
         self.cursor.clamp_to_buffer(&self.buffer);
@@ -821,6 +1075,10 @@ impl Editor {
             Mode::Confirm(_) | Mode::AskFilename(_) => {
                 self.set_message("Save cancelled".to_string())
             }
+            Mode::YankHistory(history) => {
+                self.restore_yank_history(history);
+                self.message = None;
+            }
             Mode::Normal => {
                 if !had_pending {
                     // Emacs' `keyboard-quit` also deactivates the mark, so the
@@ -830,6 +1088,31 @@ impl Editor {
                 }
             }
         }
+    }
+}
+
+/// Cursor after inserting `text` at `cursor`.
+fn advance_cursor(mut cursor: Cursor, text: &str) -> Cursor {
+    for c in text.chars() {
+        if c == '\n' {
+            cursor.line += 1;
+            cursor.col = 0;
+        } else {
+            cursor.col += 1;
+        }
+    }
+    cursor
+}
+
+/// Smart-case substring filter for the yank history query.
+fn yank_matches(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if query.chars().any(char::is_uppercase) {
+        text.contains(query)
+    } else {
+        text.to_lowercase().contains(&query.to_lowercase())
     }
 }
 
@@ -977,6 +1260,112 @@ mod tests {
         ed.cursor = Cursor::new(1, 5);
         ed.yank();
         assert_eq!(ed.buffer.text(), "\nthreeone two");
+    }
+
+    #[test]
+    fn yank_history_lists_recent_first_and_previews_selection() {
+        let mut ed = editor("");
+        ed.kill_ring = vec![
+            "oldest".to_string(),
+            "middle".to_string(),
+            "newest".to_string(),
+        ];
+        ed.start_yank_pop();
+        assert!(ed.is_yank_history());
+        assert_eq!(ed.yank_candidates(), vec![2, 1, 0]);
+        assert_eq!(ed.buffer.text(), "newest");
+
+        ed.yank_history_next();
+        assert_eq!(ed.buffer.text(), "middle");
+        ed.yank_history_next();
+        assert_eq!(ed.buffer.text(), "oldest");
+        ed.yank_history_next();
+        assert_eq!(ed.buffer.text(), "newest");
+        ed.yank_history_previous();
+        assert_eq!(ed.buffer.text(), "oldest");
+
+        ed.yank_history_accept();
+        assert!(!ed.is_yank_history());
+        assert_eq!(ed.buffer.text(), "oldest");
+        assert_eq!(ed.cursor, Cursor::new(0, 6));
+    }
+
+    #[test]
+    fn yank_history_filters_by_typed_query() {
+        let mut ed = editor("");
+        ed.kill_ring = vec![
+            "alpha".to_string(),
+            "beta".to_string(),
+            "alphabet".to_string(),
+        ];
+        ed.start_yank_pop();
+        assert_eq!(ed.yank_candidates(), vec![2, 1, 0]);
+        ed.yank_history_input('b');
+        assert_eq!(ed.yank_candidates(), vec![2, 1]);
+        assert_eq!(ed.buffer.text(), "alphabet");
+        ed.yank_history_input('e');
+        assert_eq!(ed.yank_candidates(), vec![2, 1]);
+        ed.yank_history_input('t');
+        ed.yank_history_input('a');
+        assert_eq!(ed.yank_candidates(), vec![1]);
+        assert_eq!(ed.buffer.text(), "beta");
+        ed.yank_history_input('z');
+        assert!(ed.yank_candidates().is_empty());
+        assert_eq!(ed.buffer.text(), "");
+        ed.yank_history_backspace();
+        assert_eq!(ed.yank_candidates(), vec![1]);
+        assert_eq!(ed.buffer.text(), "beta");
+    }
+
+    #[test]
+    fn yank_pop_replaces_the_previous_yank_and_cancel_restores_it() {
+        let mut ed = editor("ab");
+        ed.cursor = Cursor::new(0, 2);
+        ed.kill_ring = vec!["first".to_string(), "second".to_string()];
+        ed.yank();
+        assert_eq!(ed.buffer.text(), "absecond");
+        ed.start_yank_pop();
+        assert_eq!(ed.buffer.text(), "absecond");
+        ed.yank_history_next();
+        assert_eq!(ed.buffer.text(), "abfirst");
+        ed.cancel();
+        assert!(!ed.is_yank_history());
+        assert_eq!(ed.buffer.text(), "absecond");
+        assert_eq!(ed.cursor, Cursor::new(0, 8));
+        // C-g kept the yank committed, so undo still removes the whole yank.
+        ed.undo();
+        assert_eq!(ed.buffer.text(), "ab");
+    }
+
+    #[test]
+    fn standalone_yank_pop_cancel_restores_buffer_and_undo() {
+        let mut ed = editor("x");
+        ed.cursor = Cursor::new(0, 1);
+        ed.kill_ring = vec!["one".to_string()];
+        // Pretend an earlier edit is available to undo; the picker must not
+        // clobber it when it cancels.
+        ed.undo = Some(Snapshot {
+            text: "earlier".to_string(),
+            cursor: Cursor::new(0, 0),
+        });
+        ed.buffer.modified = false;
+
+        ed.start_yank_pop();
+        assert_eq!(ed.buffer.text(), "xone");
+        ed.cancel();
+        assert!(!ed.is_yank_history());
+        assert_eq!(ed.buffer.text(), "x");
+        assert_eq!(ed.cursor, Cursor::new(0, 1));
+        assert!(!ed.buffer.modified);
+        assert_eq!(ed.undo.as_ref().unwrap().text, "earlier");
+
+        // Accepting leaves the preview and makes undo return to the start.
+        ed.start_yank_pop();
+        ed.yank_history_accept();
+        assert_eq!(ed.buffer.text(), "xone");
+        assert!(ed.buffer.modified);
+        ed.undo();
+        assert_eq!(ed.buffer.text(), "x");
     }
 
     #[test]

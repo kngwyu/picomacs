@@ -179,6 +179,7 @@ pub fn default_keybindings() -> HashMap<String, String> {
         ("C-w", "kill-region"),
         ("M-w", "copy-region"),
         ("C-y", "yank"),
+        ("M-y", "consult-yank-pop"),
         ("C-Space", "set-mark"),
         ("C-x C-x", "exchange-point-and-mark"),
         ("C-_", "undo"),

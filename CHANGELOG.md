@@ -35,6 +35,12 @@ Initial version.
   arrow/Home/End/PageUp/PageDown keys.
 - Editing: `C-d`, `DEL`/`C-h`, `C-k`, `C-o`, `C-w`, `M-w`, `C-y`, mark with
   `C-Space` and `C-x C-x`, single-step undo via `C-_` or `C-x u`.
+- `M-y` (`consult-yank-pop`) opens the kill-ring history in a popup above the
+  modeline, ordered from most recent at the top to least recent at the bottom,
+  with a `Yank: <query>` prompt in the message line. Typing filters the list,
+  `C-n`/`C-p` or arrows move with wrap-around and preview the selection,
+  `RET` accepts, and `C-g`/`ESC` cancels. Right after `C-y` it replaces the
+  yanked text (and restores it on cancel); standalone it previews from point.
 - The active region is drawn on its own background (dark blue, light text), so
   a `C-Space` selection is visible instead of looking like ordinary text; a
   search match inside the region still uses the search colour.

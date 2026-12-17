@@ -9,7 +9,7 @@ structure and data flow.
 | File | Responsibility |
 |---|---|
 | `src/main.rs` | Entry point: parse the command line (`[FILE]`, `--config`, `--help`, `--version`), load config, run the terminal event loop, translate key events into commands. |
-| `src/editor.rs` | All mutable editor state (`Editor`): buffer, cursor, mark, scroll, viewport size, mode, kill ring, undo snapshot, search state. Editing and motion operations live here. |
+| `src/editor.rs` | All mutable editor state (`Editor`): buffer, cursor, mark, scroll, viewport size, mode, kill ring, undo snapshot, search/yank-history state. Editing and motion operations live here. |
 | `src/buffer.rs` | `Buffer`: `ropey::Rope` plus edit primitives (insert, delete, line/char lookup, load/save). Columns are counted in `char`s, not bytes. |
 | `src/display.rs` | Shared grapheme-aware terminal layout: Unicode cluster display widths, logical char column ↔ display cell conversion, grapheme-safe slicing/truncation, and soft-wrap row ranges. |
 | `src/cursor.rs` | Logical `Cursor { line, col }` (char offsets), movement (char, word, line), and the logical ↔ visual mapping used for soft wrapping, with visual columns in terminal display cells. |
@@ -88,7 +88,7 @@ terminal cursor blinks in it; otherwise the cursor stays in the text area.
 ## Modes
 
 The editor is modeless: every printable key that is not bound inserts itself.
-Two transient modes exist:
+Transient modes exist:
 
 - **Search**: two shapes share one mode, selected by `SearchKind`.
   - *Incremental* (`C-s` / `C-r`) is Emacs i-search: typing moves point to the
@@ -111,6 +111,15 @@ Two transient modes exist:
   highlighter (so the new extension drives syntax highlighting), and then runs
   the normal save, which may chain into the **Confirm** question above. The
   terminal cursor is drawn inside the prompt text rather than in the buffer.
+- **YankHistory** (`M-y`, command `consult-yank-pop`): a consult-yank-pop style
+  picker over the kill ring. Entries are listed in a popup above the modeline
+  from top (most recent) to bottom (least recent), with a `Yank: <query>`
+  prompt and `[i/n]` counter in the message line. Printable keys filter with
+  smart case, `C-n`/`C-p` (or arrows) move with wrap-around and preview the
+  selection, `RET` keeps it, and `C-g`/`ESC` restores the previous state.
+  Invoked right after `C-y` it replaces that just-yanked text (restoring it on
+  cancel); invoked standalone it previews the top entry and undoes the whole
+  insert on cancel. Newlines are shown as `↵` so every entry fits one row.
 
 `C-g` is hard-wired to cancel so it also aborts a pending prefix such as
 `C-x` or an open question. On its own — no pending sequence and no mode — it
@@ -224,7 +233,8 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
   are stored, replacing any earlier snapshot. `C-_` / `C-x u` restores it
   once.
 - **Kill ring** is a `Vec<String>`; `C-k`, `C-w` push, `C-y` yanks the most
-  recent entry. No appending of consecutive kills.
+  recent entry, and `M-y` (`consult-yank-pop`) opens the history picker
+  described under transient modes. No appending of consecutive kills.
 - **Region** uses `mark` (`C-Space`) and point. `C-w` kills, `M-w` copies;
   `C-x C-x` swaps point and mark. `Editor::region_range()` exposes the
   char-index range, which `ui` clips per line and paints with its own

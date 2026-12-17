@@ -272,6 +272,19 @@ fn handle_key(editor: &mut Editor, key: Key) {
         return;
     }
 
+    if editor.is_yank_history() {
+        match key {
+            Key::Char(c) if !c.is_control() => editor.yank_history_input(c),
+            Key::Backspace => editor.yank_history_backspace(),
+            Key::Enter => editor.yank_history_accept(),
+            Key::Esc => editor.cancel(),
+            Key::Ctrl('n') | Key::Down => editor.yank_history_next(),
+            Key::Ctrl('p') | Key::Up => editor.yank_history_previous(),
+            _ => {}
+        }
+        return;
+    }
+
     if editor.is_searching() {
         match key {
             Key::Char(c) => editor.search_input(c),
@@ -365,6 +378,21 @@ mod tests {
         assert_eq!(editor.buffer.text(), "abc");
         press(&mut editor, KeyCode::Char('Q'), KeyModifiers::NONE);
         assert_eq!(editor.buffer.text(), "abcQ");
+    }
+
+    #[test]
+    fn meta_y_opens_kill_history_and_enter_yanks_selection() {
+        let mut editor = Editor::new(Buffer::from_text(""), Config::default());
+        editor.kill_ring = vec!["one".to_string(), "two".to_string()];
+        press(&mut editor, KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(editor.buffer.text(), "two");
+        press(&mut editor, KeyCode::Char('y'), KeyModifiers::ALT);
+        assert!(editor.is_yank_history());
+        press(&mut editor, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(editor.buffer.text(), "one");
+        press(&mut editor, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!editor.is_yank_history());
+        assert_eq!(editor.buffer.text(), "one");
     }
 
     #[test]

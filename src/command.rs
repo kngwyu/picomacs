@@ -20,6 +20,7 @@ pub enum Command {
     KillRegion,
     CopyRegion,
     Yank,
+    YankPop,
     SetMark,
     ExchangePointAndMark,
     Undo,
@@ -54,6 +55,7 @@ impl Command {
             "kill-region" => Self::KillRegion,
             "copy-region" => Self::CopyRegion,
             "yank" => Self::Yank,
+            "consult-yank-pop" | "yank-pop" => Self::YankPop,
             "set-mark" => Self::SetMark,
             "exchange-point-and-mark" => Self::ExchangePointAndMark,
             "undo" => Self::Undo,
@@ -70,6 +72,9 @@ impl Command {
     }
 
     pub fn execute(self, ed: &mut Editor) {
+        if !matches!(self, Self::Yank | Self::YankPop) {
+            ed.clear_last_yank();
+        }
         match self {
             Self::ForwardChar => ed.forward_char(),
             Self::BackwardChar => ed.backward_char(),
@@ -88,6 +93,7 @@ impl Command {
             Self::KillRegion => ed.kill_region(),
             Self::CopyRegion => ed.copy_region(),
             Self::Yank => ed.yank(),
+            Self::YankPop => ed.start_yank_pop(),
             Self::SetMark => ed.set_mark(),
             Self::ExchangePointAndMark => ed.exchange_point_and_mark(),
             Self::Undo => ed.undo(),

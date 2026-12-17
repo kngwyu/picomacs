@@ -1,5 +1,7 @@
 # picomacs
 
+[![CI](https://github.com/kngwyu/picomacs/actions/workflows/ci.yml/badge.svg)](https://github.com/kngwyu/picomacs/actions/workflows/ci.yml)
+
 Tiny, simple, TUI text editor made for editing prompts.
 
 ## Why another code editor?

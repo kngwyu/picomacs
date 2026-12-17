@@ -66,6 +66,13 @@ Initial version.
   the detected highlight mode (`Rust`, `Python`, `Plain Text`, …) flush right.
   Messages and prompts moved to their own line under it, so a long message no
   longer hides the position. The `─` rule above the message line is gone.
+- The modeline now shows an mlscroll-style scrollbar between the position and
+  the percentage, e.g. ` file.rs 3:1 <12-cell bar> 40%`, sized by the visible
+  rows relative to the buffer and visual only (no mouse click/drag). The
+  modeline and scrollbar are coloured from the active syntax theme:
+  `line_highlight` background with `foreground` text, and `background` /
+  `accent` for the scrollbar track and thumb (the thumb falls back to
+  `caret`, then the theme's keyword colour, when `accent` is omitted).
 - `C-g` and a successful `M-w` deactivate the mark, as in Emacs, so the region
   stops being highlighted (`C-w` already dropped it); point stays where it is.
 - Licensed under the Apache License, Version 2.0 (see `LICENSE`).

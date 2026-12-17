@@ -61,7 +61,7 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
     // The modeline carries the buffer name, point and the major mode; the
     // message line under it carries prompts and messages.
     frame.render_widget(
-        Paragraph::new(modeline_line(ed)).style(modeline_style()),
+        Paragraph::new(modeline_line(ed)).style(modeline_style(ed)),
         modeline_area,
     );
     let (message, prompt_cursor) = message_line(ed);
@@ -249,10 +249,13 @@ fn spans_from_chars(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
     spans
 }
 
-/// The modeline is drawn in the terminal's inverted colours, which keeps it
-/// readable on both light and dark themes (a fixed background does not).
-fn modeline_style() -> Style {
-    Style::default().add_modifier(Modifier::REVERSED)
+/// The modeline uses the theme's `line_highlight` background and `foreground`
+/// text colour.
+fn modeline_style(ed: &Editor) -> Style {
+    let colors = ed.highlighter.colors();
+    Style::default()
+        .fg(colors.foreground)
+        .bg(colors.line_highlight)
 }
 
 /// Where the search matches are, so both the buffer and the candidate list can
@@ -490,31 +493,157 @@ fn popup_row(
     Line::from(spans)
 }
 
-/// The modeline: ` file row:col percent%` on the left, the detected syntax
-/// ("major mode") flush right, e.g. `doom-modeline-core.el 1344:15 72% Elisp`.
+/// Width of the modeline scrollbar in cells (mlscroll's default).
+const MLSCROLL_WIDTH: usize = 12;
+
+/// A modeline segment and the style it should be drawn with.
+struct Segment {
+    text: String,
+    style: Style,
+}
+
+/// The modeline scrollbar (mlscroll's terminal layout): three background
+/// bands for the rows above, visible in the window, and below. The track uses
+/// the terminal's own background and the thumb an ANSI palette colour, like
+/// mlscroll's terminal UI. It is purely visual: no mouse handling.
+fn scrollbar_parts(ed: &Editor) -> (usize, usize, usize) {
+    let wrap = ed.wrap_width();
+    let total: usize = (0..ed.buffer.line_count())
+        .map(|line| display::wrapped_rows(&ed.buffer.line_text(line), wrap))
+        .sum();
+    let total = total.max(1);
+    let above = ed.scroll.min(total);
+    let visible = ed.height.min(total - above);
+    let below = total - above - visible;
+    let width = MLSCROLL_WIDTH;
+
+    let current = ((width as f64 * visible as f64 / total as f64).round() as usize).clamp(1, width);
+    let outside = above + below;
+    let left = if outside == 0 {
+        0
+    } else {
+        (((width - current) as f64 * above as f64 / outside as f64).round() as usize)
+            .min(width - current)
+    };
+    let right = width - current - left;
+    (left, current, right)
+}
+
+/// The modeline scrollbar uses the theme's `background` for its track and
+/// `accent` for its thumb.
+fn scrollbar_track_style(colors: crate::syntax::ThemeColors) -> Style {
+    Style::default().fg(colors.background).bg(colors.background)
+}
+
+fn scrollbar_thumb_style(colors: crate::syntax::ThemeColors) -> Style {
+    Style::default().fg(colors.accent).bg(colors.accent)
+}
+
+/// Shorten styled segments to `width` cells, keeping their start and marking
+/// the clipped end with `…` on a grapheme boundary.
+fn fit_head_segments(segments: Vec<Segment>, width: usize) -> Vec<Segment> {
+    let total: usize = segments
+        .iter()
+        .map(|segment| display::display_width(&segment.text))
+        .sum();
+    if total <= width {
+        return segments;
+    }
+    if width == 0 {
+        return Vec::new();
+    }
+    let limit = width - 1;
+    let mut out = Vec::new();
+    let mut used = 0;
+    for segment in segments {
+        let segment_width = display::display_width(&segment.text);
+        if used + segment_width <= limit {
+            if !segment.text.is_empty() {
+                out.push(segment);
+            }
+            used += segment_width;
+        } else {
+            let remaining = limit - used;
+            if remaining > 0 {
+                let (start, end) = display::slice_cells(&segment.text, 0, remaining);
+                let text: String = segment.text.chars().skip(start).take(end - start).collect();
+                if !text.is_empty() {
+                    out.push(Segment {
+                        text,
+                        style: segment.style,
+                    });
+                }
+            }
+            break;
+        }
+    }
+    out.push(Segment {
+        text: "…".to_string(),
+        style: Style::default(),
+    });
+    out
+}
+
+/// The modeline: ` file row:col <scrollbar> percent%` on the left, the
+/// detected syntax ("major mode") flush right, e.g.
+/// `doom-modeline-core.el 1344:15 <bar> 72% Elisp`.
 /// On terminals too narrow for both, the left part is shortened first.
 fn modeline_line(ed: &Editor) -> Line<'static> {
-    let mut left = format!(" {}", ed.file_name());
+    let mut prefix = format!(" {}", ed.file_name());
     if ed.buffer.modified {
-        left.push_str(" *");
+        prefix.push_str(" *");
     }
-    left.push_str(&format!(
-        " {}:{} {}%",
-        ed.cursor.line + 1,
-        ed.cursor.col + 1,
-        percent_of_buffer(ed)
-    ));
+    prefix.push_str(&format!(" {}:{} ", ed.cursor.line + 1, ed.cursor.col + 1,));
+    let (left, current, right) = scrollbar_parts(ed);
+    let colors = ed.highlighter.colors();
+    let mut segments = vec![
+        Segment {
+            text: prefix,
+            style: Style::default(),
+        },
+        Segment {
+            text: " ".repeat(left),
+            style: scrollbar_track_style(colors),
+        },
+        Segment {
+            text: " ".repeat(current),
+            style: scrollbar_thumb_style(colors),
+        },
+        Segment {
+            text: " ".repeat(right),
+            style: scrollbar_track_style(colors),
+        },
+        Segment {
+            text: format!(" {}%", percent_of_buffer(ed)),
+            style: Style::default(),
+        },
+    ];
     let right = format!("{} ", ed.highlighter.syntax_name());
 
     let width = ed.width.max(1);
     let right_len = display::display_width(&right);
-    let left = if right_len >= width {
-        String::new()
-    } else {
-        fit_head(&left, width - right_len)
-    };
-    let padding = width.saturating_sub(display::display_width(&left) + right_len);
-    Line::from(Span::raw(format!("{left}{}{right}", " ".repeat(padding))))
+    let left_width: usize = segments
+        .iter()
+        .map(|segment| display::display_width(&segment.text))
+        .sum();
+    if right_len >= width {
+        segments.clear();
+    } else if left_width > width - right_len {
+        segments = fit_head_segments(segments, width - right_len);
+    }
+    let left_width: usize = segments
+        .iter()
+        .map(|segment| display::display_width(&segment.text))
+        .sum();
+    let padding = width.saturating_sub(left_width + right_len);
+
+    let mut spans: Vec<Span<'static>> = segments
+        .into_iter()
+        .map(|segment| Span::styled(segment.text, segment.style))
+        .collect();
+    spans.push(Span::raw(" ".repeat(padding)));
+    spans.push(Span::raw(right));
+    Line::from(spans)
 }
 
 /// Percentage of the buffer above point, by line: `0%` on the first line and
@@ -582,12 +711,6 @@ fn message_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
 
 /// Label in front of a typed file name in the message line.
 const FILENAME_PROMPT: &str = "Save file: ";
-
-/// Shorten `text` to `width` cells, keeping the start, so the file name stays
-/// readable on narrow terminals.
-fn fit_head(text: &str, width: usize) -> String {
-    display::truncate_head(text, width)
-}
 
 /// Shorten `text` to `width` cells, keeping the end. Questions such as
 /// `Create a/b? (y or n)` stay usable because their answer hint is at the end.
@@ -744,7 +867,7 @@ mod render_tests {
         let mut ed = search_editor();
         assert_eq!(search_popup_height(&ed), 2);
 
-        let backend = TestBackend::new(40, 8);
+        let backend = TestBackend::new(46, 8);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
         // 8 rows: 4 text + 2 candidates + rule + status.
@@ -752,7 +875,7 @@ mod render_tests {
 
         let screen: Vec<String> = (0..8)
             .map(|y| {
-                (0..40)
+                (0..46)
                     .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
                     .collect::<String>()
             })
@@ -767,16 +890,15 @@ mod render_tests {
         // The selected candidate row is marked with a background.
         let selected_cell = terminal.backend().buffer()[(0, 4)].clone();
         assert_eq!(selected_cell.bg, Color::DarkGray);
-        // The modeline is drawn with the terminal's inverted colours.
+        // The modeline uses the theme's line_highlight/foreground colours.
+        let colors = ed.highlighter.colors();
         let modeline_cell = terminal.backend().buffer()[(0, 6)].clone();
-        assert!(modeline_cell
-            .modifier
-            .contains(ratatui::style::Modifier::REVERSED));
-        // The message line under it is not, so the two do not merge.
+        assert_eq!(modeline_cell.bg, colors.line_highlight);
+        assert_eq!(modeline_cell.fg, colors.foreground);
+        // The message line under it keeps the terminal's own colours.
         let message_cell = terminal.backend().buffer()[(0, 7)].clone();
-        assert!(!message_cell
-            .modifier
-            .contains(ratatui::style::Modifier::REVERSED));
+        assert_eq!(message_cell.bg, Color::Reset);
+        assert_eq!(message_cell.fg, Color::Reset);
     }
 
     fn cell(terminal: &Terminal<TestBackend>, x: u16, y: u16) -> ratatui::buffer::Cell {
@@ -800,16 +922,116 @@ mod render_tests {
 
         // 8 rows: text, modeline, message line.
         let modeline = row_text(&terminal, 6, 40);
-        assert!(modeline.starts_with(" file.rs 3:1 40%"), "{modeline}");
+        // The scrollbar sits between the position and the percentage.
+        assert!(modeline.starts_with(" file.rs 3:1 "), "{modeline}");
+        assert!(modeline.contains("              40%"), "{modeline}");
         // The mode name is flush right, with no padding after it.
         assert!(modeline.ends_with("Rust "), "{modeline}");
         assert_eq!(modeline.chars().count(), 40, "{modeline}");
-        // The message line below is plain.
+        // The whole buffer is visible, so the 12-cell bar is entirely thumb.
+        let colors = ed.highlighter.colors();
+        let bar_start = " file.rs 3:1 ".len();
+        for x in bar_start..bar_start + MLSCROLL_WIDTH {
+            let bar_cell = cell(&terminal, x as u16, 6);
+            assert_eq!(bar_cell.symbol(), " ");
+            assert_eq!(bar_cell.bg, colors.accent, "x={x}");
+        }
+        // The text around it uses the modeline background and foreground.
+        let text_cell = cell(&terminal, 0, 6);
+        assert_eq!(text_cell.bg, colors.line_highlight);
+        assert_eq!(text_cell.fg, colors.foreground);
+        // The message line below keeps the terminal's own colours.
         let message = cell(&terminal, 0, 7);
-        assert!(!message
-            .modifier
-            .contains(ratatui::style::Modifier::REVERSED));
+        assert_eq!(message.bg, Color::Reset);
+        assert_eq!(message.fg, Color::Reset);
         assert_eq!(message.symbol(), " ");
+    }
+
+    #[test]
+    fn scrollbar_bands_show_rows_above_visible_and_below() {
+        let lines: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let mut ed = Editor::new(Buffer::from_text(&lines), Config::default());
+        ed.width = 80;
+        // Trailing newline gives 21 logical lines; 20 short ones plus an empty.
+        assert_eq!(ed.buffer.line_count(), 21);
+        ed.height = 5;
+        ed.scroll = 0;
+        let (left, current, right) = scrollbar_parts(&ed);
+        assert_eq!(
+            current,
+            ((MLSCROLL_WIDTH as f64 * 5.0 / 21.0).round()) as usize
+        );
+        assert_eq!(left, 0);
+        assert_eq!(left + current + right, MLSCROLL_WIDTH);
+
+        // In the middle the remaining width is split by rows above/below.
+        ed.scroll = 8;
+        let (left, current, right) = scrollbar_parts(&ed);
+        assert_eq!(left + current + right, MLSCROLL_WIDTH);
+        assert!(left > 0 && right > 0, "{left} {current} {right}");
+
+        // At the bottom all of the track is above the thumb.
+        ed.scroll = 16;
+        let (left, current, right) = scrollbar_parts(&ed);
+        assert_eq!(
+            current,
+            ((MLSCROLL_WIDTH as f64 * 5.0 / 21.0).round()) as usize
+        );
+        assert_eq!(right, 0);
+        assert_eq!(left + current, MLSCROLL_WIDTH);
+
+        // Whole buffer visible: the thumb fills the bar.
+        ed.height = 30;
+        ed.scroll = 0;
+        assert_eq!(scrollbar_parts(&ed), (0, MLSCROLL_WIDTH, 0));
+
+        // Tiny windows still keep at least one cell of thumb.
+        let lines: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+        let mut ed = Editor::new(Buffer::from_text(&lines), Config::default());
+        ed.width = 80;
+        ed.height = 1;
+        ed.scroll = 500;
+        let (left, current, right) = scrollbar_parts(&ed);
+        assert_eq!(current, 1);
+        assert_eq!(left + current + right, MLSCROLL_WIDTH);
+    }
+
+    #[test]
+    fn modeline_scrollbar_uses_track_and_thumb_styles() {
+        let lines: String = (0..30).map(|i| format!("line {i}\n")).collect();
+        let mut ed = Editor::new(Buffer::from_text(&lines), Config::default());
+        ed.buffer.path = Some(std::path::PathBuf::from("x.rs"));
+        ed.highlighter.set_path(ed.buffer.path.as_deref());
+        ed.width = 60;
+        ed.height = 5;
+        ed.scroll = 10;
+        ed.cursor = Cursor::new(10, 0);
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        // Draw refreshes the text-area height and cursor visibility.
+        let (left, current, right) = scrollbar_parts(&ed);
+        assert_eq!(left + current + right, MLSCROLL_WIDTH);
+        assert!(left > 0 && right > 0, "{left} {current} {right}");
+        let colors = ed.highlighter.colors();
+        let bar_start = " x.rs 11:1 ".len();
+        for x in bar_start..bar_start + left {
+            let track = cell(&terminal, x as u16, 6);
+            assert_eq!(track.bg, colors.background, "left track x={x}");
+        }
+        for x in bar_start + left..bar_start + left + current {
+            let thumb = cell(&terminal, x as u16, 6);
+            assert_eq!(thumb.bg, colors.accent, "thumb x={x}");
+        }
+        for x in bar_start + left + current..bar_start + MLSCROLL_WIDTH {
+            let track = cell(&terminal, x as u16, 6);
+            assert_eq!(track.bg, colors.background, "right track x={x}");
+        }
+        // Percentage follows the bar.
+        let modeline = modeline_line(&ed).to_string();
+        let after_bar = bar_start + MLSCROLL_WIDTH;
+        let expected = format!(" {}%", percent_of_buffer(&ed));
+        assert!(modeline[after_bar..].starts_with(&expected), "{modeline:?}");
     }
 
     #[test]
@@ -1226,7 +1448,7 @@ mod render_tests {
         terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
 
         let modeline = modeline_line(&ed).to_string();
-        assert!(modeline.starts_with(" 日本語.txt 1:1 0%"), "{modeline}");
+        assert!(modeline.starts_with(" 日本語.txt 1:1 "), "{modeline}");
         assert_eq!(cell(&terminal, 1, 2).symbol(), "日");
         assert_eq!(cell(&terminal, 29, 2).symbol(), "P");
         assert_eq!(cell(&terminal, 39, 2).symbol(), " ");

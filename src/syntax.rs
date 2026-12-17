@@ -2,7 +2,10 @@ use crate::buffer::Buffer;
 use ratatui::style::{Color, Style};
 use std::path::Path;
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{Style as SynStyle, Theme};
+use syntect::highlighting::{
+    Color as SynColor, Highlighter as SynHighlighter, Style as SynStyle, Theme,
+};
+use syntect::parsing::Scope;
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 use two_face::theme::{extra as extra_themes, LazyThemeSet};
 
@@ -19,6 +22,15 @@ pub struct Highlighter {
     tokens: Vec<String>,
     cached_version: Option<u64>,
     lines: Vec<Vec<(Style, String)>>,
+}
+
+/// UI colours drawn from the active syntax theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeColors {
+    pub foreground: Color,
+    pub background: Color,
+    pub line_highlight: Color,
+    pub accent: Color,
 }
 
 impl Highlighter {
@@ -82,6 +94,33 @@ impl Highlighter {
     /// `Rust` or `Plain Text`. Shown on the modeline as the major mode.
     pub fn syntax_name(&self) -> &str {
         &pick_syntax(&self.syntax_set, &self.tokens).name
+    }
+
+    /// Colours from the active theme for the modeline and its scrollbar.
+    pub fn colors(&self) -> ThemeColors {
+        let settings = &self.theme.settings;
+        let background = settings.background.unwrap_or(SynColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        });
+        let foreground = settings.foreground.unwrap_or(SynColor {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        });
+        let accent = settings
+            .accent
+            .or(settings.caret)
+            .unwrap_or_else(|| keyword_color(&self.theme));
+        ThemeColors {
+            foreground: to_color(foreground),
+            background: to_color(background),
+            line_highlight: to_color(settings.line_highlight.unwrap_or(background)),
+            accent: to_color(accent),
+        }
     }
 }
 
@@ -157,12 +196,22 @@ fn lookup_tokens(path: Option<&Path>) -> Vec<String> {
     tokens
 }
 
+fn to_color(color: SynColor) -> Color {
+    Color::Rgb(color.r, color.g, color.b)
+}
+
+/// Foreground colour the theme gives to keywords, used as the last fallback
+/// for the modeline scrollbar thumb. `keyword.control` matches both a plain
+/// `keyword` rule and more specific keyword rules.
+fn keyword_color(theme: &Theme) -> SynColor {
+    let stack: Vec<Scope> = Scope::new("keyword.control").into_iter().collect();
+    SynHighlighter::new(theme)
+        .style_for_stack(&stack)
+        .foreground
+}
+
 fn to_style(style: SynStyle) -> Style {
-    Style::default().fg(Color::Rgb(
-        style.foreground.r,
-        style.foreground.g,
-        style.foreground.b,
-    ))
+    Style::default().fg(to_color(style.foreground))
 }
 
 #[cfg(test)]
@@ -296,6 +345,31 @@ mod tests {
     #[test]
     fn unknown_theme_falls_back_to_the_default() {
         assert_eq!(palette("no-such-theme"), palette(DEFAULT_THEME));
+    }
+
+    #[test]
+    fn modeline_colors_come_from_the_theme_settings() {
+        let highlighter = Highlighter::new(None, DEFAULT_THEME);
+        let colors = highlighter.colors();
+        let settings = &resolve_theme(DEFAULT_THEME).settings;
+        let background = settings.background.unwrap();
+        let foreground = settings.foreground.unwrap();
+        assert_eq!(colors.foreground, to_color(foreground));
+        assert_eq!(colors.background, to_color(background));
+        assert_eq!(
+            colors.line_highlight,
+            to_color(settings.line_highlight.unwrap_or(background))
+        );
+        let keyword = {
+            let stack: Vec<Scope> = Scope::new("keyword.control").into_iter().collect();
+            SynHighlighter::new(&resolve_theme(DEFAULT_THEME))
+                .style_for_stack(&stack)
+                .foreground
+        };
+        assert_eq!(
+            colors.accent,
+            to_color(settings.accent.or(settings.caret).unwrap_or(keyword))
+        );
     }
 
     #[test]

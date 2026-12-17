@@ -16,7 +16,7 @@ structure and data flow.
 | `src/command.rs` | `Command` enum, name → command mapping for config files, and `execute()` dispatch into `Editor`. |
 | `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`, `show_tabs`), config path resolution, JSON merge over built-in defaults. |
 | `src/keymap.rs` | Key notation parser (`C-x`, `M-f`, `C-Space`, `DEL`, sequences), crossterm event → `Key`, and pending-sequence resolution. |
-| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend, two-face syntax and theme sets), file → syntax (whose name the modeline shows), theme lookup, per-line styled spans with a version-keyed cache. |
+| `src/syntax.rs` | `Highlighter`: syntect setup (fancy-regex backend, two-face syntax and theme sets), file → syntax (whose name the modeline shows), theme lookup, modeline colours from the theme, per-line styled spans with a version-keyed cache. |
 | `src/ui.rs` | ratatui rendering: soft-wrapped text area, cursor placement, modeline, message line. |
 | `config/default.json` | Documented copy of the built-in default keybindings. |
 
@@ -56,18 +56,25 @@ The bottom of the screen is a modeline followed by a message line, both one
 row and both outside the text area, so `Editor::height` — and therefore
 paging — accounts for them.
 
-The modeline is drawn with `Modifier::REVERSED` and the terminal's own colours,
-so it stays legible whatever palette the user's terminal has (a fixed
-background colour did not). It reads like a stripped-down doom-modeline:
+The modeline uses colours from the active syntax theme: `line_highlight` as
+the background and `foreground` for its text. It reads like a stripped-down
+doom-modeline:
 
 ```
- file.rs * 1344:15 72%                          Rust
+ file.rs * 1344:15 [scrollbar] 72%            Rust
 ```
 
 left to right: the file name (`[No Name]` for an unnamed buffer) with `*` when
-modified, `row:col` (1-based), and the percentage of the buffer above point
-(`0%` on the first line, `100%` on the last, line-based like Emacs' `%p`). The
-detected syntax name (`Rust`, `Python`, `Plain Text`, …) is flush right;
+modified, `row:col` (1-based), a 12-cell mlscroll-style scrollbar, and the
+percentage of the buffer above point (`0%` on the first line, `100%` on the
+last, line-based like Emacs' `%p`). The scrollbar is purely visual (no mouse
+handling): like mlscroll's terminal UI it uses background bands rather than
+glyph cells, with a thumb sized by the visible visual rows relative to the
+whole buffer and track split between rows above and below the window. The
+scrollbar track uses the theme's `background` colour and its thumb uses the
+theme's `accent` colour (falling back to `caret`, then the theme's keyword
+colour; `line_highlight` falls back to `background` when omitted).
+The detected syntax name (`Rust`, `Python`, `Plain Text`, …) is flush right;
 alignment, padding and truncation use terminal display widths so Japanese
 file names line up correctly. On a terminal too narrow for both, the left part
 is shortened with `…` on a grapheme boundary first, so the mode name stays

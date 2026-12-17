@@ -230,33 +230,6 @@ pub fn slice_cells(text: &str, start_col: usize, max_cells: usize) -> (usize, us
     (start, end)
 }
 
-/// Shorten `text` to at most `width` cells, keeping its start and ending with
-/// `…` when clipped. Graphemes are never split.
-pub fn truncate_head(text: &str, width: usize) -> String {
-    if display_width(text) <= width {
-        return text.to_string();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    if width == 1 {
-        return "…".to_string();
-    }
-    let budget = width - 1;
-    let mut out = String::new();
-    let mut used = 0;
-    for g in text.graphemes(true) {
-        let w = grapheme_width(g);
-        if used + w > budget {
-            break;
-        }
-        out.push_str(g);
-        used += w;
-    }
-    out.push('…');
-    out
-}
-
 /// Shorten `text` to at most `width` cells, keeping its end and starting with
 /// `…` when clipped. Graphemes are never split.
 pub fn truncate_tail(text: &str, width: usize) -> String {
@@ -320,7 +293,6 @@ mod tests {
         assert_eq!(char_to_cell(family, family.chars().count()), 2);
         assert_eq!(slice_cells(family, 0, 1), (0, 0));
         assert_eq!(slice_cells(family, 0, 2), (0, family.chars().count()));
-        assert_eq!(truncate_head(family, 2), family);
     }
 
     #[test]
@@ -343,14 +315,8 @@ mod tests {
 
     #[test]
     fn truncation_uses_display_cells() {
-        assert_eq!(truncate_head("abcdefgh", 4), "abc…");
         assert_eq!(truncate_tail("abcdefgh", 4), "…fgh");
-        assert_eq!(truncate_head("あいうえお", 6), "あい…");
-        assert_eq!(truncate_head("あいうえお", 4), "あ…");
-        assert_eq!(truncate_head("あ", 2), "あ");
         assert_eq!(truncate_tail("あいうえお", 6), "…えお");
         assert_eq!(truncate_tail("あいうえお", 4), "…お");
-        assert_eq!(truncate_head("あい", 1), "…");
-        assert_eq!(truncate_head("あい", 0), "");
     }
 }

@@ -11,7 +11,8 @@ structure and data flow.
 | `src/main.rs` | Entry point: parse the command line (`[FILE]`, `--config`, `--help`, `--version`), load config, run the terminal event loop, translate key events into commands. |
 | `src/editor.rs` | All mutable editor state (`Editor`): buffer, cursor, mark, scroll, viewport size, mode, kill ring, undo snapshot, search state. Editing and motion operations live here. |
 | `src/buffer.rs` | `Buffer`: `ropey::Rope` plus edit primitives (insert, delete, line/char lookup, load/save). Columns are counted in `char`s, not bytes. |
-| `src/cursor.rs` | Logical `Cursor { line, col }`, movement (char, word, line), and the logical ↔ visual mapping used for soft wrapping. |
+| `src/display.rs` | Shared grapheme-aware terminal layout: Unicode cluster display widths, logical char column ↔ display cell conversion, grapheme-safe slicing/truncation, and soft-wrap row ranges. |
+| `src/cursor.rs` | Logical `Cursor { line, col }` (char offsets), movement (char, word, line), and the logical ↔ visual mapping used for soft wrapping, with visual columns in terminal display cells. |
 | `src/command.rs` | `Command` enum, name → command mapping for config files, and `execute()` dispatch into `Editor`. |
 | `src/config.rs` | `Config` struct (`keybindings`, `wrap`, `tab_width`, `show_tabs`), config path resolution, JSON merge over built-in defaults. |
 | `src/keymap.rs` | Key notation parser (`C-x`, `M-f`, `C-Space`, `DEL`, sequences), crossterm event → `Key`, and pending-sequence resolution. |
@@ -66,9 +67,11 @@ background colour did not). It reads like a stripped-down doom-modeline:
 left to right: the file name (`[No Name]` for an unnamed buffer) with `*` when
 modified, `row:col` (1-based), and the percentage of the buffer above point
 (`0%` on the first line, `100%` on the last, line-based like Emacs' `%p`). The
-detected syntax name (`Rust`, `Python`, `Plain Text`, …) is flush right. On a
-terminal too narrow for both, the left part is shortened with `…` first, so
-the mode name stays visible.
+detected syntax name (`Rust`, `Python`, `Plain Text`, …) is flush right;
+alignment, padding and truncation use terminal display widths so Japanese
+file names line up correctly. On a terminal too narrow for both, the left part
+is shortened with `…` on a grapheme boundary first, so the mode name stays
+visible.
 
 Below it the message line carries the active prompt, the last message, or the
 keys of a pending prefix, in the terminal's normal colours so it does not read
@@ -142,26 +145,44 @@ remapped key (for example the right Command key) actually sends.
 
 ## Cursor and wrapping
 
-- `Cursor { line, col }` uses char offsets, so multi-byte UTF-8 is handled
-  correctly. `col` may equal `line_len`, meaning "at end of line".
-- With wrapping enabled, a logical line is split into rows of `width`
-  columns. `wrapped_rows(len, width) = len / width + 1`; the extra row lets
-  the cursor sit after the last character of a line whose length is an exact
-  multiple of the width.
-- `Cursor::visual()` maps a logical cursor to an absolute visual row and
-  column; `Cursor::from_visual()` is its inverse. `C-n`/`C-p` go through this
-  mapping, so they traverse soft-wrapped rows and skip correctly across short
-  lines. A goal column is remembered during repeated vertical movement.
+- Two coordinate systems are kept deliberately separate:
+  - **Logical columns** are Unicode scalar-value (`char`) offsets: `Buffer`
+    indices and `line_len`, `Cursor { line, col }`, search `Hit.col` and match
+    lengths, regions, and the modeline's logical `row:col` all use these. They
+    never change into grapheme-cluster units, so editing, backspace, and
+    motion commands keep their existing char-level semantics.
+  - **Display cells** are terminal cells used only for visual layout: cursor
+    screen coordinates, wrapping, horizontal scrolling, truncation, the
+    line-search popup window, and right-aligning the modeline. Wide Japanese
+    characters and emoji occupy two cells; combining marks occupy none.
+- `src/display.rs` is the single layout path. Text is segmented into grapheme
+  clusters with `unicode-segmentation`, and each cluster's width is measured
+  as a whole with `unicode-width` (so combining marks, variation selectors,
+  and joined emoji stay together). It converts logical char columns to
+  display cells and back, slices/truncates on grapheme boundaries, and computes
+  wrapped logical-char ranges for each visual row.
+- With wrapping enabled, a logical line is split into rows no wider than
+  `width` cells. A wide grapheme that does not fit the remaining cells of a
+  row moves whole to the next row. An exactly full last row is followed by a
+  trailing empty row so a cursor at EOL has a place to sit. `Cursor::visual()`
+  maps a logical cursor to an absolute visual `(row, cell)`;
+  `Cursor::from_visual()` is its inverse. `C-n`/`C-p` go through this mapping,
+  so they traverse soft-wrapped rows and skip correctly across short lines.
+  The remembered goal column is a display cell; if a target falls inside a
+  wide grapheme it resolves to a valid grapheme boundary instead of splitting
+  it.
 - `Editor::wrap_width()` returns the terminal width when `wrap` is true and
   `0` otherwise. Width `0` means one visual row per logical line; long lines
-  are then horizontally scrolled to keep the cursor visible.
-- Tabs are rendered as one cell: the char-to-cell identity is what every
-  layout computation relies on, so a tab cannot widen to the next tab stop.
-  `show_tabs` (on by default) draws it as a dimmed `»` instead of a blank, so
-  indentation made with tabs is visible; with it off the tab is a plain
-  space. picomacs itself inserts `tab_width` spaces, so tabs only arrive from
-  files written by other tools. The line-search popup uses the same marker,
-  which keeps its char-based column windows aligned.
+  are then horizontally scrolled in display cells to keep the cursor visible,
+  with the offset snapped to a grapheme boundary and shared by both text
+  slicing and cursor placement.
+- Tabs are treated as one cell by `display.rs` and rendered as one cell, so a
+  tab never widens to the next tab stop. `show_tabs` (on by default) draws it
+  as a dimmed `»` instead of a blank, so indentation made with tabs is
+  visible; with it off the tab is a plain space. picomacs itself inserts
+  `tab_width` spaces, so tabs only arrive from files written by other tools.
+  The line-search popup uses the same marker and windows long lines in display
+  cells with `…` markers, keeping wide graphemes whole.
 
 ## Highlighting
 
@@ -234,8 +255,9 @@ bugs. If highlighting fails for a line, the UI falls back to unstyled text.
   The candidate list is computed on every keystroke; prompt-sized buffers make
   that free. Rows show the line number, the highlighter's colours, the match in
   yellow bold, and the selection on a highlighted background; long lines are
-  windowed around the match with `…` marking each clipped side, and the list
-  scrolls to keep the selection visible (at most 10 rows).
+  windowed around the match by display width with `…` marking each clipped
+  side, never splitting wide graphemes, and the list scrolls to keep the
+  selection visible (at most 10 rows).
 - Files are loaded as UTF-8 with CRLF normalized to LF and saved as LF. A
   non-existent path opens an empty buffer bound to that path.
 - `C-x C-s` saves. An unnamed buffer (started without a file argument) asks

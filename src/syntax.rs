@@ -250,7 +250,10 @@ mod tests {
         assert_eq!(name("Dockerfile"), "Dockerfile");
         assert_eq!(name("a.txt"), "Plain Text");
         assert_eq!(name("a.unknown-ext"), "Plain Text");
-        assert_eq!(Highlighter::new(None, DEFAULT_THEME).syntax_name(), "Plain Text");
+        assert_eq!(
+            Highlighter::new(None, DEFAULT_THEME).syntax_name(),
+            "Plain Text"
+        );
     }
 
     fn palette(theme: &str) -> Vec<(u8, u8, u8)> {
@@ -308,4 +311,3 @@ mod tests {
         assert_eq!(text, "just words");
     }
 }
-

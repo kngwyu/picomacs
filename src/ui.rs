@@ -1,4 +1,4 @@
-use crate::cursor::wrapped_rows;
+use crate::display;
 use crate::editor::{Editor, Hit, Mode, SearchKind};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
@@ -32,14 +32,18 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
 
     let wrap = ed.wrap_width();
     // Wrapping is on by default; without it, scroll horizontally to the
-    // cursor so long lines stay usable.
+    // cursor so long lines stay usable. Scrolling is in display cells and
+    // snapped to a grapheme boundary so slices and cursor placement agree.
     let hscroll = if wrap == 0 {
         let width = text_area.width as usize;
-        if ed.cursor.col >= width {
-            ed.cursor.col + 1 - width
+        let text = ed.buffer.line_text(ed.cursor.line);
+        let cursor_cell = display::char_to_cell(&text, ed.cursor.col);
+        let raw = if cursor_cell >= width {
+            cursor_cell + 1 - width.max(1)
         } else {
             0
-        }
+        };
+        display::snap_cell_ceil(&text, raw)
     } else {
         0
     };
@@ -73,7 +77,10 @@ pub fn draw(frame: &mut Frame, ed: &mut Editor) {
         None => {
             let (row, col) = ed.cursor.visual(&ed.buffer, wrap);
             let y = text_area.y + row.saturating_sub(ed.scroll) as u16;
-            let x = text_area.x + col.saturating_sub(hscroll) as u16;
+            let x = text_area.x
+                + col
+                    .saturating_sub(hscroll)
+                    .min(text_area.width.saturating_sub(1) as usize) as u16;
             frame.set_cursor_position((x, y.min(message_area.y.saturating_sub(1))));
         }
     }
@@ -92,7 +99,8 @@ fn visible_lines(ed: &Editor, wrap: usize, hscroll: usize) -> Vec<Line<'static>>
     let mut start_line = 0;
     let mut skip = 0;
     for line in 0..line_count {
-        let rows = wrapped_rows(ed.buffer.line_len(line), wrap);
+        let text = ed.buffer.line_text(line);
+        let rows = display::wrapped_rows(&text, wrap);
         if acc + rows > ed.scroll {
             start_line = line;
             skip = ed.scroll - acc;
@@ -164,17 +172,17 @@ fn wrap_spans(
         }
     }
 
+    let line_text: String = chars.iter().map(|(c, _)| *c).collect();
     let mut rows: Vec<Vec<(char, Style)>> = Vec::new();
     if wrap == 0 {
-        rows.push(chars[chars.len().min(hscroll)..].to_vec());
+        let start_cell = display::snap_cell_ceil(&line_text, hscroll);
+        let start_col = display::cell_to_char(&line_text, start_cell);
+        rows.push(chars[chars.len().min(start_col)..].to_vec());
     } else {
-        for chunk in chars.chunks(wrap) {
-            rows.push(chunk.to_vec());
-        }
-        // Match `wrapped_rows`: a full row is followed by an empty one so the
-        // cursor can sit at the end of the line.
-        if rows.is_empty() || chars.len().is_multiple_of(wrap) {
-            rows.push(Vec::new());
+        for (start, end) in display::wrap_ranges(&line_text, wrap) {
+            let start = start.min(chars.len());
+            let end = end.min(chars.len());
+            rows.push(chars[start..end].to_vec());
         }
     }
     rows.into_iter().map(spans_from_chars).collect()
@@ -407,25 +415,43 @@ fn popup_row(
             .collect();
     }
 
-    // Window the line so the match stays visible. `…` marks each clipped
-    // side and costs one column, so the available room shrinks with it.
+    // Window the line in display cells so the match stays visible. `…` marks
+    // each clipped side and costs one cell; slices stop on grapheme
+    // boundaries so wide characters are never split.
+    let line_text: String = chars.iter().map(|(c, _)| *c).collect();
     let line_len = chars.len();
-    let match_end = hit.col + ed.search_match_len();
-    let mut room = text_width;
-    let clip_left = text_width > 0 && match_end > text_width;
-    if clip_left {
-        room = room.saturating_sub(1);
-    }
-    if room < line_len {
-        room = room.saturating_sub(1);
-    }
-    let offset = if clip_left {
-        match_end.saturating_sub(room).min(line_len)
-    } else {
-        0
+    let match_end = (hit.col + ed.search_match_len()).min(line_len);
+    let match_end_cell = display::char_to_cell(&line_text, match_end);
+    let total_cells = display::display_width(&line_text);
+    let (offset, end, clip_left, clip_right) = match (total_cells > text_width, text_width) {
+        (false, _) => (0, line_len, false, false),
+        (true, 0) => (0, 0, false, false),
+        (true, 1) => (0, 0, false, true),
+        (true, width) if match_end_cell < width => {
+            let (_, end) = display::slice_cells(&line_text, 0, width - 1);
+            (0, end, false, true)
+        }
+        (true, width) => {
+            let avail = width - 1;
+            let start_cell =
+                display::snap_cell_ceil(&line_text, match_end_cell.saturating_sub(avail));
+            if start_cell + avail >= total_cells {
+                (
+                    display::cell_to_char(&line_text, start_cell),
+                    line_len,
+                    true,
+                    false,
+                )
+            } else {
+                let capacity = width - 2;
+                let start_cell =
+                    display::snap_cell_ceil(&line_text, match_end_cell.saturating_sub(capacity));
+                let start_col = display::cell_to_char(&line_text, start_cell);
+                let (start, end) = display::slice_cells(&line_text, start_col, capacity);
+                (start, end, true, true)
+            }
+        }
     };
-    let end = (offset + room).min(line_len);
-    let truncate = end < line_len;
     if clip_left {
         spans.push(Span::styled("…", row_style));
     }
@@ -458,7 +484,7 @@ fn popup_row(
     if let Some(style) = run_style {
         spans.push(Span::styled(run, style));
     }
-    if truncate {
+    if clip_right {
         spans.push(Span::styled("…", row_style));
     }
     Line::from(spans)
@@ -481,13 +507,13 @@ fn modeline_line(ed: &Editor) -> Line<'static> {
     let right = format!("{} ", ed.highlighter.syntax_name());
 
     let width = ed.width.max(1);
-    let right_len = right.chars().count();
+    let right_len = display::display_width(&right);
     let left = if right_len >= width {
         String::new()
     } else {
         fit_head(&left, width - right_len)
     };
-    let padding = width.saturating_sub(left.chars().count() + right_len);
+    let padding = width.saturating_sub(display::display_width(&left) + right_len);
     Line::from(Span::raw(format!("{left}{}{right}", " ".repeat(padding))))
 }
 
@@ -550,7 +576,7 @@ fn message_line(ed: &Editor) -> (Line<'static>, Option<usize>) {
     // A leading space keeps the message off the terminal edge, and the width
     // is capped so a long question keeps its answer hint at the end.
     let mode = fit_tail(&mode, ed.width.saturating_sub(1));
-    let cursor = prompt_cursor.then(|| 1 + mode.chars().count());
+    let cursor = prompt_cursor.then(|| 1 + display::display_width(&mode));
     (Line::from(Span::raw(format!(" {mode}"))), cursor)
 }
 
@@ -560,35 +586,13 @@ const FILENAME_PROMPT: &str = "Save file: ";
 /// Shorten `text` to `width` cells, keeping the start, so the file name stays
 /// readable on narrow terminals.
 fn fit_head(text: &str, width: usize) -> String {
-    let len = text.chars().count();
-    if len <= width {
-        return text.to_string();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    if width == 1 {
-        return "…".to_string();
-    }
-    let head: String = text.chars().take(width - 1).collect();
-    format!("{head}…")
+    display::truncate_head(text, width)
 }
 
 /// Shorten `text` to `width` cells, keeping the end. Questions such as
 /// `Create a/b? (y or n)` stay usable because their answer hint is at the end.
 fn fit_tail(text: &str, width: usize) -> String {
-    let len = text.chars().count();
-    if len <= width {
-        return text.to_string();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    if width == 1 {
-        return "…".to_string();
-    }
-    let tail: String = text.chars().skip(len + 1 - width).collect();
-    format!("…{tail}")
+    display::truncate_tail(text, width)
 }
 
 #[cfg(test)]
@@ -1073,5 +1077,223 @@ mod render_tests {
         let message = message_line(&ed).0.to_string();
         assert!(message.contains("(y or n)"), "{message}");
         assert_eq!(message.chars().count(), 40, "{message}");
+    }
+
+    #[test]
+    fn japanese_cursor_matches_wide_cells_before_and_after_point() {
+        let mut ed = Editor::new(Buffer::from_text("aあb\n"), Config::default());
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+
+        // Point after あ: logical col 2, display cell 3.
+        ed.cursor = Cursor::new(0, 2);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), (3, 0).into());
+        assert_eq!(cell(&terminal, 0, 0).symbol(), "a");
+        assert_eq!(cell(&terminal, 1, 0).symbol(), "あ");
+        assert_eq!(cell(&terminal, 3, 0).symbol(), "b");
+
+        // Point before あ.
+        ed.cursor = Cursor::new(0, 1);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), (1, 0).into());
+
+        // Point after b at EOL.
+        ed.cursor = Cursor::new(0, 3);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), (4, 0).into());
+    }
+
+    #[test]
+    fn japanese_text_wraps_between_graphemes_with_correct_cursor_rows() {
+        let mut ed = Editor::new(Buffer::from_text("aあb\n"), Config::default());
+        let mut terminal = Terminal::new(TestBackend::new(2, 6)).unwrap();
+
+        // Width 2: rows are "a", "あ", "b".
+        ed.cursor = Cursor::new(0, 1);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(cell(&terminal, 0, 0).symbol(), "a");
+        assert_eq!(cell(&terminal, 0, 1).symbol(), "あ");
+        assert_eq!(cell(&terminal, 0, 2).symbol(), "b");
+        assert_eq!(terminal.get_cursor_position().unwrap(), (0, 1).into());
+
+        ed.cursor = Cursor::new(0, 2);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), (0, 2).into());
+
+        ed.cursor = Cursor::new(0, 3);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), (1, 2).into());
+    }
+
+    #[test]
+    fn no_wrap_hscrolls_in_cells_and_snaps_to_grapheme_boundaries() {
+        let config = Config {
+            wrap: false,
+            ..Config::default()
+        };
+        let mut ed = Editor::new(Buffer::from_text("あいうえお\n"), config);
+        let mut terminal = Terminal::new(TestBackend::new(4, 4)).unwrap();
+
+        // Point before お: cell 8. Raw hscroll 5 falls inside う, so it snaps
+        // to cell 6 (start of え), slicing at char 3.
+        ed.cursor = Cursor::new(0, 4);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(cell(&terminal, 0, 0).symbol(), "え");
+        assert_eq!(cell(&terminal, 2, 0).symbol(), "お");
+        assert_eq!(terminal.get_cursor_position().unwrap(), (2, 0).into());
+
+        // Point at EOL: cell 10, raw hscroll 7 snaps to 8 (start of お).
+        ed.cursor = Cursor::new(0, 5);
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(cell(&terminal, 0, 0).symbol(), "お");
+        assert_eq!(terminal.get_cursor_position().unwrap(), (2, 0).into());
+    }
+
+    #[test]
+    fn japanese_search_highlights_matches_by_logical_columns() {
+        let mut ed = Editor::new(Buffer::from_text("あいう あいう\n"), Config::default());
+        ed.start_search(true);
+        for c in "あい".chars() {
+            ed.search_input(c);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+
+        // Current match あい at cells 0 and 2.
+        assert_eq!(cell(&terminal, 0, 0).symbol(), "あ");
+        assert_eq!(cell(&terminal, 2, 0).symbol(), "い");
+        for x in [0, 2] {
+            assert_eq!(cell(&terminal, x, 0).bg, Color::Indexed(11), "x={x}");
+        }
+        // Other occurrence at cells 7 and 9.
+        for x in [7, 9] {
+            assert_eq!(cell(&terminal, x, 0).bg, Color::Indexed(3), "x={x}");
+        }
+        // う is not part of a match.
+        assert_ne!(cell(&terminal, 4, 0).bg, Color::Indexed(3));
+        assert_ne!(cell(&terminal, 4, 0).bg, Color::Indexed(11));
+    }
+
+    #[test]
+    fn japanese_region_covers_whole_wide_characters() {
+        let mut ed = Editor::new(Buffer::from_text("aあb\n"), Config::default());
+        ed.cursor = Cursor::new(0, 1);
+        ed.set_mark();
+        ed.cursor = Cursor::new(0, 2);
+        assert_eq!(ed.region_range(), Some((1, 2)));
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        let selected = cell(&terminal, 1, 0);
+        assert_eq!(selected.symbol(), "あ");
+        assert_eq!(selected.bg, Color::Indexed(24));
+        assert_ne!(cell(&terminal, 0, 0).bg, Color::Indexed(24));
+        assert_ne!(cell(&terminal, 3, 0).bg, Color::Indexed(24));
+    }
+
+    #[test]
+    fn clipped_japanese_search_popup_keeps_whole_graphemes_and_match() {
+        let line = format!("{}検索{}", "あ".repeat(30), "あ".repeat(10));
+        let mut ed = Editor::new(Buffer::from_text(&format!("{line}\n")), Config::default());
+        ed.start_line_search(true);
+        for c in "検索".chars() {
+            ed.search_input(c);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+
+        // Popup row 3: gutter `  1 │ ` (6 cells) + left `…` + 4あ + 検索 + `…`.
+        assert_eq!(cell(&terminal, 6, 3).symbol(), "…");
+        assert_eq!(cell(&terminal, 7, 3).symbol(), "あ");
+        assert_eq!(cell(&terminal, 9, 3).symbol(), "あ");
+        assert_eq!(cell(&terminal, 15, 3).symbol(), "検");
+        assert_eq!(cell(&terminal, 17, 3).symbol(), "索");
+        assert_eq!(cell(&terminal, 19, 3).symbol(), "…");
+        assert_eq!(cell(&terminal, 15, 3).bg, Color::Indexed(11));
+        assert_eq!(cell(&terminal, 17, 3).bg, Color::Indexed(11));
+
+        // The row itself fits the popup width in display cells.
+        let rows = search_popup(&ed, 20, 1);
+        assert_eq!(display::display_width(&rows[0].to_string()), 20);
+    }
+
+    #[test]
+    fn japanese_modeline_aligns_mode_by_display_width() {
+        let mut ed = Editor::new(Buffer::from_text("a\n"), Config::default());
+        ed.buffer.path = Some(std::path::PathBuf::from("日本語.txt"));
+        ed.highlighter.set_path(ed.buffer.path.as_deref());
+        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+
+        let modeline = modeline_line(&ed).to_string();
+        assert!(modeline.starts_with(" 日本語.txt 1:1 0%"), "{modeline}");
+        assert_eq!(cell(&terminal, 1, 2).symbol(), "日");
+        assert_eq!(cell(&terminal, 29, 2).symbol(), "P");
+        assert_eq!(cell(&terminal, 39, 2).symbol(), " ");
+        assert_eq!(display::display_width(&modeline), 40);
+
+        // Narrow modeline truncates on grapheme boundaries and still fits.
+        ed.width = 19;
+        let narrow = modeline_line(&ed).to_string();
+        assert_eq!(display::display_width(&narrow), 19, "{narrow}");
+        assert!(narrow.contains('…'), "{narrow}");
+        let mut terminal = Terminal::new(TestBackend::new(19, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        assert_eq!(cell(&terminal, 0, 2).symbol(), " ");
+        assert_eq!(cell(&terminal, 1, 2).symbol(), "日");
+        assert_eq!(cell(&terminal, 3, 2).symbol(), "本");
+        assert_eq!(cell(&terminal, 5, 2).symbol(), "語");
+        assert_eq!(cell(&terminal, 7, 2).symbol(), "…");
+        assert_eq!(cell(&terminal, 8, 2).symbol(), "P");
+    }
+
+    #[test]
+    fn japanese_filename_prompt_places_cursor_by_display_width() {
+        let mut ed = Editor::new(Buffer::from_text("hi"), Config::default());
+        ed.width = 60;
+        ed.save();
+        assert!(ed.is_asking_filename());
+        ed.ask_filename_input('日');
+        ed.ask_filename_input('本');
+
+        let (line, cursor) = message_line(&ed);
+        let text = line.to_string();
+        assert!(text.contains("Save file: 日本"), "{text}");
+        let cursor = cursor.expect("prompt cursor");
+        assert_eq!(cursor, 1 + display::display_width("Save file: 日本"));
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut ed)).unwrap();
+        let position = terminal.get_cursor_position().unwrap();
+        assert_eq!(position.y, 3);
+        assert_eq!(position.x as usize, cursor);
+    }
+
+    #[test]
+    fn narrow_japanese_message_and_popup_do_not_overflow() {
+        let mut ed = Editor::new(Buffer::from_text("hi"), Config::default());
+        ed.width = 14;
+        ed.buffer.path = Some(std::path::PathBuf::from(
+            "日本語の/とても長いディレクトリ/file.txt",
+        ));
+        ed.save();
+        assert!(ed.is_confirming());
+        let (line, _) = message_line(&ed);
+        let text = line.to_string();
+        assert!(text.contains("(y or n)"), "{text}");
+        assert!(display::display_width(&text) <= 14, "{text}");
+
+        // A popup text area too narrow even for one wide char still fits.
+        let line = format!("{}needle", "あ".repeat(20));
+        let mut ed = Editor::new(Buffer::from_text(&format!("{line}\n")), Config::default());
+        ed.start_line_search(true);
+        for c in "needle".chars() {
+            ed.search_input(c);
+        }
+        let rows = search_popup(&ed, 8, 1);
+        assert!(
+            display::display_width(&rows[0].to_string()) <= 8,
+            "{rows:?}"
+        );
     }
 }

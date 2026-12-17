@@ -1,4 +1,5 @@
 use crate::buffer::Buffer;
+use crate::display;
 
 /// Logical cursor position: `line` is a logical line, `col` a char offset
 /// within it (valid range `0..=line_len`, so the cursor can sit at EOL).
@@ -6,18 +7,6 @@ use crate::buffer::Buffer;
 pub struct Cursor {
     pub line: usize,
     pub col: usize,
-}
-
-/// Number of visual rows a logical line occupies when soft-wrapped at
-/// `width` columns. `width == 0` means wrapping is off.
-///
-/// A line of exactly `width` chars gets a second (empty) row so the cursor
-/// can sit at the end of the line without leaving the layout.
-pub fn wrapped_rows(line_len: usize, width: usize) -> usize {
-    match width {
-        0 => 1,
-        width => line_len / width + 1,
-    }
 }
 
 impl Cursor {
@@ -95,35 +84,33 @@ impl Cursor {
         }
     }
 
-    /// Absolute visual (row, column) for a given wrap width.
+    /// Absolute visual `(row, cell)` for a given wrap width. `cell` is a
+    /// terminal display-cell column, not a logical char column.
     pub fn visual(&self, buf: &Buffer, width: usize) -> (usize, usize) {
         let mut row = 0;
         for line in 0..self.line.min(buf.line_count()) {
-            row += wrapped_rows(buf.line_len(line), width);
+            row += display::wrapped_rows(&buf.line_text(line), width);
         }
-        match width {
-            0 => (row, self.col),
-            width => (row + self.col / width, self.col % width),
+        if self.line >= buf.line_count() {
+            return (row, 0);
         }
+        let text = buf.line_text(self.line);
+        let (line_row, cell) = display::char_to_visual_in_line(&text, self.col, width);
+        (row + line_row, cell)
     }
 
-    /// Inverse of [`Cursor::visual`]. Rows past the end clamp to the last
-    /// line's end.
+    /// Inverse of [`Cursor::visual`]. `vcol` is a display-cell column; cells
+    /// inside a wide grapheme resolve to a valid grapheme boundary. Rows past
+    /// the end clamp to the last line's end.
     pub fn from_visual(buf: &Buffer, row: usize, vcol: usize, width: usize) -> Self {
         let mut acc = 0;
         for line in 0..buf.line_count() {
-            let rows = wrapped_rows(buf.line_len(line), width);
+            let text = buf.line_text(line);
+            let rows = display::wrapped_rows(&text, width);
             if row < acc + rows {
                 let offset = row - acc;
-                let col = if width == 0 {
-                    vcol
-                } else {
-                    offset * width + vcol
-                };
-                return Self {
-                    line,
-                    col: col.min(buf.line_len(line)),
-                };
+                let col = display::visual_to_char_in_line(&text, offset, vcol, width);
+                return Self { line, col };
             }
             acc += rows;
         }
@@ -206,11 +193,11 @@ mod tests {
 
     #[test]
     fn wrap_row_counts() {
-        assert_eq!(wrapped_rows(0, 10), 1);
-        assert_eq!(wrapped_rows(10, 10), 2);
-        assert_eq!(wrapped_rows(9, 10), 1);
-        assert_eq!(wrapped_rows(25, 10), 3);
-        assert_eq!(wrapped_rows(25, 0), 1);
+        assert_eq!(display::wrapped_rows("", 10), 1);
+        assert_eq!(display::wrapped_rows(&"x".repeat(10), 10), 2);
+        assert_eq!(display::wrapped_rows(&"x".repeat(9), 10), 1);
+        assert_eq!(display::wrapped_rows(&"x".repeat(25), 10), 3);
+        assert_eq!(display::wrapped_rows(&"x".repeat(25), 0), 1);
     }
 
     #[test]
@@ -241,5 +228,82 @@ mod tests {
         assert_eq!(Cursor::new(1, 3).visual(&buf, 0), (1, 3));
         assert_eq!(Cursor::from_visual(&buf, 1, 3, 0), Cursor::new(1, 3));
         assert_eq!(Cursor::from_visual(&buf, 5, 0, 0), Cursor::new(1, 5));
+    }
+
+    #[test]
+    fn wide_chars_use_display_cell_columns() {
+        let buf = Buffer::from_text("aあb");
+        assert_eq!(Cursor::new(0, 2).visual(&buf, 0), (0, 3));
+        assert_eq!(Cursor::new(0, 2).visual(&buf, 20), (0, 3));
+        assert_eq!(Cursor::from_visual(&buf, 0, 3, 0), Cursor::new(0, 2));
+        // A cell inside あ resolves to a grapheme boundary, not its middle.
+        assert_eq!(Cursor::from_visual(&buf, 0, 2, 0), Cursor::new(0, 1));
+        // No-wrap horizontal mapping stays in display cells.
+        assert_eq!(Cursor::new(0, 3).visual(&buf, 0), (0, 4));
+    }
+
+    #[test]
+    fn wide_chars_wrap_without_splitting() {
+        let buf = Buffer::from_text("aあ");
+        assert_eq!(display::wrapped_rows("aあ", 2), 3);
+        assert_eq!(Cursor::new(0, 0).visual(&buf, 2), (0, 0));
+        assert_eq!(Cursor::new(0, 1).visual(&buf, 2), (1, 0));
+        assert_eq!(Cursor::new(0, 2).visual(&buf, 2), (2, 0));
+        assert_eq!(Cursor::from_visual(&buf, 1, 0, 2), Cursor::new(0, 1));
+        assert_eq!(Cursor::from_visual(&buf, 2, 0, 2), Cursor::new(0, 2));
+
+        let buf = Buffer::from_text("あいう");
+        assert_eq!(display::wrapped_rows("あいう", 4), 2);
+        assert_eq!(Cursor::new(0, 1).visual(&buf, 4), (0, 2));
+        assert_eq!(Cursor::new(0, 2).visual(&buf, 4), (1, 0));
+        assert_eq!(Cursor::new(0, 3).visual(&buf, 4), (1, 2));
+        assert_eq!(Cursor::from_visual(&buf, 1, 2, 4), Cursor::new(0, 3));
+        // Target cell inside う clamps to its starting boundary.
+        assert_eq!(Cursor::from_visual(&buf, 1, 1, 4), Cursor::new(0, 2));
+    }
+
+    #[test]
+    fn exact_width_rows_keep_the_eol_row() {
+        let buf = Buffer::from_text("ああ");
+        // Cells: 2 + 2 = 4, exactly filling the width.
+        assert_eq!(display::wrapped_rows("ああ", 4), 2);
+        assert_eq!(Cursor::new(0, 2).visual(&buf, 4), (1, 0));
+        assert_eq!(Cursor::from_visual(&buf, 1, 0, 4), Cursor::new(0, 2));
+        assert_eq!(Cursor::new(0, 1).visual(&buf, 4), (0, 2));
+        assert_eq!(Cursor::from_visual(&buf, 0, 0, 4), Cursor::new(0, 0));
+    }
+
+    #[test]
+    fn visual_round_trip_over_unicode_lines() {
+        let buf = Buffer::from_text("aあb\nあいうえお");
+        for &width in &[0, 2, 3, 4, 10] {
+            for line in 0..buf.line_count() {
+                for col in 0..=buf.line_len(line) {
+                    let cursor = Cursor::new(line, col);
+                    let (row, cell) = cursor.visual(&buf, width);
+                    let back = Cursor::from_visual(&buf, row, cell, width);
+                    assert_eq!(back, cursor, "width={width} cursor={cursor:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn combining_and_emoji_graphemes_stay_whole() {
+        let combining = Buffer::from_text("e\u{301}x");
+        assert_eq!(display::wrapped_rows(&combining.line_text(0), 1), 3);
+        assert_eq!(Cursor::new(0, 2).visual(&combining, 0), (0, 1));
+        assert_eq!(Cursor::from_visual(&combining, 0, 1, 0), Cursor::new(0, 2));
+        // Inside the base+combining grapheme stays at its cell.
+        assert_eq!(Cursor::new(0, 1).visual(&combining, 0), (0, 0));
+
+        let family = "👨\u{200d}👩\u{200d}👧\u{200d}👦";
+        let buf = Buffer::from_text(family);
+        let len = family.chars().count();
+        assert_eq!(display::wrapped_rows(family, 2), 2);
+        assert_eq!(Cursor::new(0, len).visual(&buf, 0), (0, 2));
+        assert_eq!(Cursor::new(0, len).visual(&buf, 2), (1, 0));
+        assert_eq!(Cursor::from_visual(&buf, 0, 2, 0), Cursor::new(0, len));
+        assert_eq!(Cursor::from_visual(&buf, 1, 0, 2), Cursor::new(0, len));
     }
 }

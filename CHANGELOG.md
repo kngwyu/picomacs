@@ -75,3 +75,12 @@ Initial version.
   char-for-char, since a tab still occupies one cell. Turn it off with
   `"show_tabs": false` to get the old blank cell. The line-search popup uses
   the same marker.
+- Unicode and Japanese text now lay out by terminal display width instead of
+  treating every char as one cell: wide characters and joined graphemes are
+  measured as whole clusters, wrapping moves a wide grapheme to the next row
+  rather than splitting it, horizontal scrolling stays on grapheme
+  boundaries, and cursor placement, vertical movement goals, search/region
+  highlighting, line-search popup clipping, modeline alignment, and the
+  `Save file:` prompt cursor all match what is rendered. Logical editing
+  positions remain char offsets, so existing line/column semantics are
+  unchanged.

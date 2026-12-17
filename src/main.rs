@@ -2,6 +2,7 @@ mod buffer;
 mod command;
 mod config;
 mod cursor;
+mod display;
 mod editor;
 mod keymap;
 mod syntax;

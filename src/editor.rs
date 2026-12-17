@@ -80,7 +80,7 @@ pub struct Editor {
     pub highlighter: Highlighter,
     /// Pre-edit state for single-step undo.
     undo: Option<Snapshot>,
-    /// Preferred visual column for `C-n`/`C-p`.
+    /// Preferred visual column (terminal display cells) for `C-n`/`C-p`.
     goal_col: Option<usize>,
 }
 
@@ -1409,5 +1409,52 @@ mod tests {
         assert!(!ed.is_confirming());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vertical_movement_keeps_display_cell_goal_across_japanese() {
+        let mut ed = editor("abcdef\nあいう\nabcdef");
+        ed.width = 20;
+        ed.config.wrap = true;
+        ed.cursor = Cursor::new(0, 4);
+        ed.next_line();
+        // Display cell 4 is the boundary before う (logical col 2).
+        assert_eq!(ed.cursor, Cursor::new(1, 2));
+        ed.next_line();
+        // The display-cell goal is retained rather than logical col 2.
+        assert_eq!(ed.cursor, Cursor::new(2, 4));
+        ed.previous_line();
+        assert_eq!(ed.cursor, Cursor::new(1, 2));
+        ed.previous_line();
+        assert_eq!(ed.cursor, Cursor::new(0, 4));
+    }
+
+    #[test]
+    fn vertical_movement_inside_wide_grapheme_chooses_valid_boundary() {
+        let mut ed = editor("xx\nあいう\nxx");
+        ed.width = 10;
+        ed.cursor = Cursor::new(0, 1);
+        ed.next_line();
+        // Cell 1 falls inside あ (cells 0..2): land on its start, col 0.
+        assert_eq!(ed.cursor, Cursor::new(1, 0));
+        ed.next_line();
+        // The display-cell goal is still 1, not the resolved col 0.
+        assert_eq!(ed.cursor, Cursor::new(2, 1));
+    }
+
+    #[test]
+    fn vertical_movement_over_soft_wrapped_japanese_uses_display_cells() {
+        let mut ed = editor("あいう\nあいう");
+        ed.width = 4;
+        ed.config.wrap = true;
+        ed.cursor = Cursor::new(0, 1); // row 0, cell 2
+        ed.next_line();
+        assert_eq!(ed.cursor, Cursor::new(0, 3)); // wrapped row 1, cell 2
+        ed.next_line();
+        assert_eq!(ed.cursor, Cursor::new(1, 1)); // next logical line row 0, cell 2
+        ed.previous_line();
+        assert_eq!(ed.cursor, Cursor::new(0, 3));
+        ed.previous_line();
+        assert_eq!(ed.cursor, Cursor::new(0, 1));
     }
 }

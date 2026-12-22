@@ -38,9 +38,11 @@ You can check available themes in [two-face](https://docs.rs/two-face/latest/two
 
 ## Install
 
-Linux binary (musl) is on Github releases:
+Linux binaries are on Github releases. For example you can install aarch64 binary into `~/.local/bin` by:
 ```
-curl -L https://github.com/kngwyu/picomacs/releases/latest/download/picomacs-x86_64-unknown-linux-musl.tar.gz | tar xz
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/kngwyu/picomacs/releases/latest/download/picomacs-aarch64-unknown-linux-musl.tar.gz \
+  | tar xzf - -C ~/.local/bin picomacs
 ```
 
 On other platforms, you can build it using cargo:

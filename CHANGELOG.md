@@ -97,3 +97,5 @@ Initial version.
   `Save file:` prompt cursor all match what is rendered. Logical editing
   positions remain char offsets, so existing line/column semantics are
   unchanged.
+- Prebuilt Linux binaries (x86_64 and aarch64, statically linked against
+  musl) are attached to GitHub releases when a `v*` tag is pushed.

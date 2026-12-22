@@ -38,6 +38,12 @@ You can check available themes in [two-face](https://docs.rs/two-face/latest/two
 
 ## Install
 
+Linux binary (musl) is on Github releases:
+```
+curl -L https://github.com/kngwyu/picomacs/releases/latest/download/picomacs-x86_64-unknown-linux-musl.tar.gz | tar xz
+```
+
+On other platforms, you can build it using cargo:
 ```
 cargo install --git https://github.com/kngwyu/picomacs.git
 ```
